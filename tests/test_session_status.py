@@ -84,17 +84,43 @@ class StatusTests(unittest.TestCase):
         original = ("i", title, title)
         with patch.object(hook, "read", side_effect=[original, ("other", title, title)]):
             self.assertEqual(hook.display(s, "h", "t", None), "changed_before_write")
-        with patch.object(hook, "read", return_value=("i", "人工修改", "人工修改")):
-            self.assertEqual(hook.display(s, "h", "t", None), "manual_title")
-        with patch.object(hook, "read", return_value=("i", title, "人工修改")):
-            self.assertEqual(hook.display(s, "h", "t", None), "manual_title")
-        with patch.object(hook, "read", return_value=("i", title, "🤖 实验 A")):
-            self.assertEqual(hook.display(s, "h", "t", None), "running_only")
         def rename(*args):
             self.assertEqual(args[-1], "🤖 实验 A")
             return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
         with patch.object(hook, "read", side_effect=[original, original, ("i", "🤖 实验 A", "🤖 实验 A")]):
             self.assertEqual(hook.display(s, "h", "t", rename), "verified")
+
+    def test_follow_current_title_without_rebinding(self):
+        self.state.update(base=hook.digest("旧标题"), identity="i", status="done")
+        for label, running, expected in (
+            ("人工修改", "人工修改", "✅ 人工修改"),
+            ("🔴 DiffusionNFT · S5 · 评分", "🤖 旧标题", "✅ DiffusionNFT · S5 · 评分"),
+            ("📚  实验 🤖 A ", "⠸ task | repo", "✅ 📚  实验 🤖 A "),
+            ("Terminal", "🤖 实验 B", "✅ 实验 B"),
+        ):
+            before = ("i", label, running)
+            after = ("i", "Terminal" if label == "Terminal" else expected, expected)
+            def rename(*args):
+                self.assertEqual(args, ("rename", "--terminal", "h", "--title", expected))
+                return {"rename": {"handle": "h", "tabId": "t", "title": expected}}
+            with self.subTest(label=label), patch.object(hook, "read", side_effect=[before, before, after]):
+                self.assertEqual(hook.display(self.state, "h", "t", rename),
+                                 "running_only" if label == "Terminal" else "verified")
+                self.assertNotIn("base", self.state)
+
+    def test_no_write_on_race_or_uncertain_title(self):
+        self.state["identity"] = "i"
+        for reads, result in (
+            ([("i", "实验 A", "实验 A"), ("i", "实验 B", "实验 B")], "changed_before_write"),
+            ([("i", "Terminal", "🔴 A"), ("i", "Terminal", "🔴 B")], "changed_before_write"),
+            ([("i", "Terminal", "shell output")], "ambiguous_title"),
+            ([("i", "Terminal", "🤖 实验 B")], "running_only"),
+            ([("i", "实验 B", "🤖 实验 B")], "running_only"),
+            ([("i", "🤖 实验 B", "shell output")], "verified"),
+            ([("other", "新标题", "新标题")], "binding_changed"),
+        ):
+            with self.subTest(reads=reads), patch.object(hook, "read", side_effect=reads):
+                self.assertEqual(hook.display(self.state, "h", "t", None), result)
 
     def test_rotating_spinner_does_not_mask_manual_edit(self):
         initial = ("i", "Terminal", "⠹ task | repo")

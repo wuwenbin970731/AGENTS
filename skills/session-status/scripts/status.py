@@ -131,20 +131,25 @@ def display(s, handle, tab, call):
     identity, label, running = before
     if s.get("identity", identity) != identity:
         return "binding_changed"
+    # Older snapshots pinned the first title. Only the terminal identity is stable.
+    s.pop("base", None)
+    s["identity"] = identity
     base = body(label)
+    spinner = re.fullmatch(r"[⠁-⣿] (.+ \| .+)", running)
+    # Some Orca versions retain the default layout label after a rename.
+    # A status-prefixed terminal title can be checked again before writing.
+    # Never promote arbitrary process output to a persistent tab title.
+    if label == "Terminal" and not spinner and body(running) != base:
+        if running == body(running):
+            return "ambiguous_title"
+        base = body(running)
     if not base.strip() or len(base) > 196 or body(base) != base or any(ord(c) < 32 for c in base):
         return "unsupported_title"
-    if s.get("base", digest(base)) != digest(base):
-        return "manual_title"
-    # Orca can leave the layout unchanged while updating the visible terminal name.
-    # Do not copy transient program output into a title or replace an unrelated custom name.
-    spinner = re.fullmatch(r"[⠁-⣿] (.+ \| .+)", running)
-    if body(running) != base and not spinner:
-        return "manual_title"
-    s.update(identity=identity, base=digest(base))
     desired = ICONS[s["status"]] + " " + base
+    if label == desired:
+        return "verified"
     if running == desired:
-        return "verified" if label == desired else "running_only"
+        return "running_only"
     latest = read(call, handle, tab)
     if latest != before:
         # A rotating spinner may change its first glyph between the two reads.
