@@ -8,7 +8,17 @@
 
 禁止向 terminal/chat worker 注入 /status、/rename、额外 prompt 或 resume；不通过 thread/resume 接管 writer，不改数据库或 rollout 文件。命名状态独立于执行、验收和调度：pending/conflict 不阻塞业务，也不作为 completed 的条件。
 
-同一已验证 thread 后续只读核验；新的真实 thread 要新的 attempt/marker。正常 follow-up、resume 继续使用最初的命名绑定与 proof scope，不因 Orca 后续派发创建了新 Task ID 就把旧 first-message 身份改写。预期标题实质变化须先更新计划并 Review，再显式允许更名；已发现的人工改名不自动覆盖。
+同一已验证 thread 在状态和计划不变时只读核验；新的真实 thread 要新的 attempt/marker。正常 follow-up、resume 继续使用最初的命名绑定与 proof scope，不因 Orca 后续派发创建了新 Task ID 就把旧 first-message 身份改写。预期标题实质变化须先更新计划并 Review，再显式允许更名；已发现的人工改名不自动覆盖。
+
+## 状态前缀与侧边栏
+
+计划中的 `display_title`、旧版 `terminal_title` 和 `session_name` 保留稳定正文。编排者根据真实状态选择 🔴、🟠、🚧、🤖、⏳、⏸️、✅，以一个空格分隔前缀和正文。显示状态变化不修改计划、摘要、任务状态或身份凭证。标题正文分别保留，默认两者相同。初始化时先建立稳定名称和绑定。后续由协调者在收到状态变化后更新，worker 只报告状态。不可从标题反推执行结果。
+
+1. 按 [载体绑定](surfaces.md) 核对当前 attempt 的主机、工作区、实例和展示句柄。只更新已核验的目标。确认原标题符合上次记录或计划正文，发现人工改名保留正文并停止该项写入。写前再读一次，发现变化立即停止。不得使用标题搜索、最近时间或协调者自己的环境变量替代 worker 绑定。
+2. Terminal 通过 `terminal list --include-visual-layouts --json` 校验句柄、tabId 和面板归属，按 tab 的 `title` 生成新标题。使用 `terminal rename --terminal <已绑定的 worker handle> --title "<状态> <展示正文>" --json`，再核对同一标签。不要设置 pane 标题。只有 `terminals[].title` 变化时记录标签待核验，不换命令重写。独立会话可用 `sessionctl.py terminal-status --expected-title "<完整旧标签>" --status-icon 🔴`，此命令只读当前环境的句柄和标签 ID，不用于远程控制 worker。
+3. Chat 使用已绑定的 `chat rename --session <sessionId> --name "<状态> <展示正文>" --json`，通过同一 session 回读。没有 Terminal 时不发终端命令。
+4. 已验证的 Codex 会话在下方 `name` 命令追加同一个 `--status-icon 🔴`，保持 spec 中 `desired_name` 为稳定正文，无需 `--allow-name-change`。未传状态时保留现有状态。其他客户端仅在官方接口支持且绑定可靠时同步持久化名称。不要把 provider thread ID 当成 Orca 句柄。
+5. 在 attempt 中分别记录展示标题和持久化名称的回读结果。任一可用目标未核验时报告该项原因，已成功的一侧不回滚。目标不明、冲突或超时不阻塞任务，不通过注入命令补救。
 
 ## 获取 ID 的优先级
 
@@ -97,7 +107,7 @@ store 中按 thread UUID 保存记录并加短独占锁；所有协调者要共�
 
 - pending：绑定缺失、环境/内容不符、索引不足、接口超时或不可用。报告“命名待处理”，业务继续。
 - setting：写入设置意图后调用接口；结果不明时保持该记录，下次先读真实名称，若已经符合就核验，不重复设置。
-- verified：读取实际 name 符合预期。以后复用已核验绑定记录，只读检查；不会因索引后来关闭而重新搜索或重新命名。
+- verified：读取实际 name 符合预期。以后复用已核验绑定记录，无状态变化时只读检查；不会因索引后来关闭而重新搜索或重新命名。
 - conflict：已核验会话被人工改名、计划标题改变未获允许，或资源属于其他 Task。保留用户选择，不覆盖。
 
 已核验绑定优先复用不是新的 ID 发现来源；首次发现仍按上述三档。收到同一 attempt 的新 thread ID 时要求新 attempt，而不是覆盖历史。不同 Task 不能自动抢同一个 thread 的命名记录。

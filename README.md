@@ -37,7 +37,15 @@ orca chat rename --name "🔴 整理实验结果" --json
 
 仅在当前 Chat 内省略 `--session`。恢复执行时将同一标题的状态前缀换成 🤖，不要叠加前缀。若无法确认当前会话、发现人工改名或已有独立命名协议，跳过自动改名。不要用终端改名代替 Chat 改名。
 
-若环境没有 Orca 或缺少 Chat 改名命令，先核对当前客户端的官方改名方式。只有能确认它修改的是当前会话标题时才使用。例如可向用户说明「当前环境没有 Orca，已用客户端原生命令更新会话标题。」若没有合适的接口，说明已跳过。同一情况只提示一次。权限错误或结果不明时，不切换工具重复写入。
+在 Orca Terminal 内，先按 `orca-cli` Skill 选择 CLI，并用 `terminal list --include-visual-layouts --json` 将当前句柄和标签 ID 匹配到唯一的单面板标签。假设回读到的标签原名为「整理实验结果」，可从 Core 根目录运行以下命令。
+
+```bash
+python3 skills/task-orchestration/scripts/sessionctl.py terminal-status --expected-title "整理实验结果" --status-icon 🔴
+```
+
+此命令使用当前会话的 `ORCA_CLI_COMMAND`，如未设置，按 Skill 解析后用 `--orca` 指定。它只操作当前标签。切换状态时传入上一次读到的完整标签名，例如 `--expected-title "🔴 整理实验结果" --status-icon 🤖`。如果只看到运行标题变化，标签回读仍不匹配，结果为 `pending`，不能宣称侧边栏已更新。编排任务由协调者按[命名协议](skills/task-orchestration/references/session-naming.md)分别更新已绑定的标签和会话。
+
+若环境没有 Orca 或缺少对应载体的改名命令，先核对当前客户端的官方改名方式。只有能确认它修改的是当前会话标题时才使用。例如可向用户说明「当前环境没有 Orca，已用客户端原生命令更新会话标题。」若没有合适的接口，说明已跳过。同一情况只提示一次。权限错误或结果不明时，不切换工具重复写入。
 
 ### Orca 中的 Codex 会话名称
 

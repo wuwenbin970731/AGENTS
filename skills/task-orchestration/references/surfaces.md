@@ -45,7 +45,7 @@ schema 2 按旧 terminal 语义、旧 terminal_title 及原摘要算法处理。
 
 若未来原生 worker-start 支持显式 surface，可在核实参数和同等回执校验后简化。Skill 不改 Orca 全局设置、不隐式安装/升级、不新增后台调度器。
 
-两种载体的监督统一使用 dispatch 的 worker-show、worker-read、send 和原生 ask/reply/worker_done。不要通过 terminal send 或 /status、/rename 控制 worker。命名分别核对 Orca 展示名和 provider 会话名；命名 pending/conflict 不阻塞业务验收，但不得宣称名称已设置。chat 的展示名用原生 `chat rename --session <launch 返回的 sessionId> --name <名称>`；不要用 terminal rename。只读初始化先于业务前导时，provider 第一条用户消息可能不含 Task/Dispatch，现有 sessionctl 证明规则可能保持 pending；不能伪造 first-message 证据来通过命名检查。
+两种载体的监督统一使用 dispatch 的 worker-show、worker-read、send 和原生 ask/reply/worker_done。不要通过 terminal send 或 /status、/rename 控制 worker。命名分别核对 Orca 展示名和 provider 会话名；命名 pending/conflict 不阻塞业务验收，但不得宣称名称已设置。terminal 的展示名用已绑定句柄执行 `terminal rename`，核验标签标题。状态变化时遵循[状态前缀与侧边栏](session-naming.md#状态前缀与侧边栏)。chat 的展示名用原生 `chat rename --session <launch 返回的 sessionId> --name <名称>`；不要用 terminal rename。只读初始化先于业务前导时，provider 第一条用户消息可能不含 Task/Dispatch，现有 sessionctl 证明规则可能保持 pending；不能伪造 first-message 证据来通过命名检查。
 
 已纳管 chat 也可能是没有 owned worker 的 context-only 派发：本机曾出现 dispatch-address send 拒绝 `has no worker Orca started that it can continue`，回执明确 no effects applied 并指向 worker-start。不要盲重试该 send，也不要因此新建 Agent。若原派发已明确 settled，先核对同一 canonical chat 身份仍可定位且空闲，再按回执通过独立 follow-up Task 和 `worker-start --task <follow-up Task> --terminal <同一 canonical 身份>` 续跑；保留原失败及新 Task/Dispatch。只有实际成功回报才能验收恢复路径。这是显式恢复，不是自动重试后台调度；不能用它掩盖原 ask/reply 或 owned-worker 生命周期未验证的事实。
 

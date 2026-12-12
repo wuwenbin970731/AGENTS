@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/task-orchestration/scripts/sessionctl.py"
@@ -79,6 +80,37 @@ class SessionNamingTest(unittest.TestCase):
                 "status": {"enabled": True, "phase": "current"},
                 "search": {"truncated": {k: False for k in ("candidates", "snippets", "query", "freshness")},
                            "hits": [{"sessionId": SID, "evidence": {"snippet": self.plan["marker"]}}]}}
+
+    def test_status_tracks_bound_thread_without_changing_plan(self):
+        body = self.plan["desired_name"]
+        self.assertEqual(self.name(status_icon="🤖")["reason"], "initial_name_not_verified")
+        self.assertEqual(self.rpc.mutations(), 0)
+        self.name()
+        for i, icon in enumerate(naming.STATUS_ICONS, start=2):
+            title = f"{icon} {body}"
+            self.assertEqual(self.name(status_icon=icon)["name"], title)
+            self.assertFalse(self.name(status_icon=icon)["changed"])
+            self.assertEqual(self.name()["name"], title)
+            self.assertEqual(self.rpc.mutations(), i)
+        self.assertEqual(self.plan["desired_name"], body)
+        self.rpc.name = "🔴 人工标题"
+        self.assertEqual(self.name(status_icon="✅", allow_name_change=True)["status"], "conflict")
+        self.assertEqual(self.rpc.name, "🔴 人工标题")
+
+    def test_existing_status_does_not_trigger_conflict_or_get_stripped(self):
+        self.name()
+        self.rpc.name = "🔴 " + self.plan["desired_name"]
+        self.assertFalse(self.name()["changed"])
+        self.rpc.fail_after_set = True
+        self.assertEqual(self.name(status_icon="✅")["status"], "pending")
+        self.assertFalse(self.name(status_icon="✅")["changed"])
+        self.assertEqual(self.rpc.mutations(), 2)
+
+    def test_only_exact_status_prefix_is_replaceable(self):
+        self.assertEqual(naming.status_title("📝 ✅ 草稿", "🔴"), "🔴 📝 ✅ 草稿")
+        self.assertEqual(naming.status_title("🔴无空格", "🤖"), "🤖 🔴无空格")
+        with self.assertRaises(naming.Deferred):
+            naming.status_title("🔴 ✅ 叠加", "🤖")
 
     def test_manual_name_after_lost_reply_is_preserved(self):
         self.rpc.fail_after_set = True
@@ -307,6 +339,61 @@ for line in sys.stdin:
         self.assertEqual(result["status"], "pending")
         self.assertIn("timeout", result["reason"])
         self.assertTrue(result["business_may_continue"])
+
+
+class TerminalStatusTest(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, ORCA_TERMINAL_HANDLE="self", ORCA_TAB_ID="tab")
+        env.start()
+        self.addCleanup(env.stop)
+        self.term = dict(handle="self", tabId="tab", leafId="leaf", connected=True, incarnationId="i",
+                         worktreeId="tree", title="running process")
+        self.tab = dict(tabId="tab", title="🔴 任务", panes=dict(handle="self", tabId="tab", leafId="leaf"))
+        self.calls = []
+
+    def cli(self, argv, **kwargs):
+        self.calls.append(argv)
+        if argv[2] == "rename":
+            self.assertEqual(argv, ["orca-cli", "terminal", "rename", "--terminal", "self",
+                                    "--title", "✅ 任务", "--json"])
+            self.term["title"] = "✅ 任务"
+            if not getattr(self, "stale", False):
+                self.tab["title"] = "✅ 任务"
+        result = {"terminals": [self.term], "visualLayouts": [{"worktreeId": "tree", "root": [self.tab]}]}
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "result": result}).encode())
+
+    def apply(self):
+        with patch.object(subprocess, "run", side_effect=self.cli):
+            return naming.terminal_status("🔴 任务", "✅", "orca-cli", 5)
+
+    def test_exact_tab_and_idempotent_readback(self):
+        self.assertTrue(self.apply()["changed"])
+        self.assertFalse(self.apply()["changed"])
+        self.assertEqual(sum(x[2] == "rename" for x in self.calls), 1)
+
+    def test_running_title_is_not_proof(self):
+        self.stale = True
+        self.assertEqual(self.apply()["reason"], "tab_title_unverified")
+
+    def test_preserves_manual_title_and_rejects_split_tab(self):
+        self.tab["title"] = "手动修改"
+        with self.assertRaisesRegex(naming.Deferred, "tab_title_changed"):
+            self.apply()
+        self.tab["panes"] = {"children": [self.tab["panes"]]}
+        with self.assertRaisesRegex(naming.Deferred, "ambiguous_tab"):
+            self.apply()
+        self.assertTrue(all(x[2] == "list" for x in self.calls))
+
+    def test_no_write_if_binding_changes_before_set(self):
+        original = self.cli
+        def race(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.term["incarnationId"] = "other"
+            return result
+        self.cli = race
+        with self.assertRaisesRegex(naming.Deferred, "tab_changed_before_set"):
+            self.apply()
+        self.assertTrue(all(x[2] == "list" for x in self.calls))
 
 
 if __name__ == "__main__":

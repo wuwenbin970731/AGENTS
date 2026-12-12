@@ -218,7 +218,76 @@ def verify_identity(rpc, spec, sid):
     raise Deferred("initial_user_item_unavailable")
 
 
-def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", timeout=10, allow_name_change=False):
+STATUS_ICONS = ("🔴", "🟠", "🚧", "🤖", "⏳", "⏸️", "✅")
+
+
+def title_body(title):
+    if isinstance(title, str):
+        for icon in STATUS_ICONS:
+            if title.startswith(icon + " "):
+                return title[len(icon) + 1:]
+    return title
+
+
+def status_title(title, icon):
+    body = title_body(title)
+    need(icon in STATUS_ICONS and isinstance(body, str) and body.strip()
+         and title_body(body) == body and not any(ord(c) < 32 for c in body), "invalid_status_title")
+    return icon + " " + body
+
+
+def terminal_status(expected, icon, cli, timeout):
+    """Only the current, unambiguously bound single-pane Orca tab."""
+    handle, tab_id = os.getenv("ORCA_TERMINAL_HANDLE"), os.getenv("ORCA_TAB_ID")
+    need(cli and handle and tab_id and 0 < timeout <= 30, "terminal_binding_required")
+    desired = status_title(expected, icon)
+    need(len(desired) <= 200, "invalid_name")
+
+    def call(*args):
+        proc = subprocess.run([cli, "terminal", *args, "--json"], capture_output=True, timeout=timeout)
+        reply = json.loads(proc.stdout)
+        need(proc.returncode == 0 and reply.get("ok") is True, "orca_command_failed")
+        return reply["result"]
+
+    def tabs(node):
+        if isinstance(node, list):
+            for item in node:
+                yield from tabs(item)
+        elif isinstance(node, dict):
+            if node.get("tabId") == tab_id and "panes" in node:
+                yield node
+            for item in node.values():
+                yield from tabs(item)
+
+    def read():
+        layout = call("list", "--include-visual-layouts")
+        matches = [t for t in layout["terminals"] if t["handle"] == handle]
+        need(len(matches) == 1 and matches[0]["tabId"] == tab_id, "terminal_binding_changed")
+        term = matches[0]
+        need(term["connected"] and not term.get("orphaned"), "terminal_disconnected")
+        found = list(tabs([w for w in layout["visualLayouts"] if w["worktreeId"] == term["worktreeId"]]))
+        need(len(found) == 1, "ambiguous_tab")
+        pane = found[0]["panes"]
+        need(pane.get("handle") == handle and pane.get("leafId") == term["leafId"]
+             and pane.get("tabId") == tab_id and term.get("incarnationId"), "ambiguous_tab")
+        return (term["worktreeId"], term["incarnationId"], found[0]["title"]), term.get("title")
+
+    before, _ = read()
+    if before[-1] == desired:
+        return {"status": "verified", "changed": False}
+    need(before[-1] == expected, "tab_title_changed")
+    latest, _ = read()
+    need(latest == before, "tab_changed_before_set")
+    call("rename", "--terminal", handle, "--title", desired)
+    after, running = read()
+    need(after[:2] == before[:2], "terminal_binding_changed")
+    if after[-1] != desired:
+        return {"status": "pending", "reason": "tab_title_unverified",
+                "terminal_title_matches": running == desired, "business_may_continue": True}
+    return {"status": "verified", "changed": True}
+
+
+def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", timeout=10, allow_name_change=False, status_icon=None):
     sid, source = None, None
     result = {"status": "pending", "business_may_continue": True}
     try:
@@ -251,18 +320,27 @@ def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", tim
             try:
                 metadata = verify_identity(rpc, spec, sid)
                 desired, current = spec["desired_name"], metadata.get("name")
+                # Keep the plan stable. A read-only recovery must not erase the live status.
+                if status_icon is not None:
+                    need(record.get("verified_name") or title_body(current) == title_body(desired),
+                         "initial_name_not_verified")
+                    desired = status_title(desired, status_icon)
+                    need(len(desired) <= 200, "invalid_name")
+                elif title_body(current) == desired:
+                    desired = current
                 if record.get("verified_name"):
-                    if desired != record["verified_name"] and not allow_name_change:
+                    if title_body(desired) != title_body(record["verified_name"]) and not allow_name_change:
                         result.update(status="conflict", reason="planned_name_changed_requires_review")
                         record.update(status="conflict", reason=result["reason"], updated_at=stamp())
                         write(path, record)
                         return result
-                    if current != record["verified_name"] and current != desired:
+                    if title_body(current) not in (title_body(record["verified_name"]), title_body(desired)):
                         result.update(status="conflict", reason="name_changed_externally")
                         record.update(status="conflict", reason=result["reason"], observed_name=current, updated_at=stamp())
                         write(path, record)
                         return result
-                if record.get("status") == "setting" and current not in (record.get("previous_name"), desired):
+                if (record.get("status") == "setting" and current != record.get("previous_name")
+                        and title_body(current) != title_body(desired)):
                     result.update(status="conflict", reason="name_changed_externally")
                     record.update(status="conflict", reason=result["reason"], observed_name=current, updated_at=stamp())
                     write(path, record)
@@ -298,16 +376,21 @@ def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", tim
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("environment", "identity", "name"))
+    parser.add_argument("command", choices=("environment", "identity", "name", "terminal-status"))
     parser.add_argument("--spec", type=Path)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--store", type=Path)
     parser.add_argument("--codex", default="codex", help="当前执行主机实际 Codex CLI 路径")
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--allow-name-change", action="store_true", help="仅在预期标题变化已获明确 Review 后使用")
+    parser.add_argument("--status-icon", choices=STATUS_ICONS, help="只更新动态状态，计划保留稳定名称")
+    parser.add_argument("--expected-title", help="当前 Orca 标签的完整原标题")
+    parser.add_argument("--orca", default=os.getenv("ORCA_CLI_COMMAND"), help="orca-cli Skill 确认的可执行文件")
     args = parser.parse_args()
     try:
-        if args.command == "environment":
+        if args.command == "terminal-status":
+            result = terminal_status(args.expected_title, args.status_icon, args.orca, args.timeout)
+        elif args.command == "environment":
             result = {"environment": environment()}
         else:
             need(args.spec is not None, "spec_required")
@@ -318,11 +401,13 @@ def main():
                 need(args.evidence is not None and args.store is not None, "evidence_and_store_required")
                 need(0 < args.timeout <= 30, "timeout_out_of_range")
                 result = name_session(spec, json.loads(args.evidence.read_text()), args.store, executable=args.codex,
-                                      timeout=args.timeout, allow_name_change=args.allow_name_change)
+                                      timeout=args.timeout, allow_name_change=args.allow_name_change,
+                                      status_icon=args.status_icon)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (Deferred, OSError, ValueError, KeyError, TypeError, AttributeError):
-        print(json.dumps({"status": "pending", "reason": "invalid_naming_input", "business_may_continue": True}, ensure_ascii=False))
+    except (Deferred, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as error:
+        reason = str(error) if isinstance(error, Deferred) else "invalid_naming_input"
+        print(json.dumps({"status": "pending", "reason": reason, "business_may_continue": True}, ensure_ascii=False))
         return 0
 
 
