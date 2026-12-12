@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -164,8 +165,13 @@ def display(s, handle, tab, call):
 def invoke(client, event, data):
     handle = os.getenv("ORCA_TERMINAL_HANDLE")
     tab = os.getenv("ORCA_TAB_ID")
+    if not handle or not tab or os.getenv("AGENTS_STATUS_DISABLE") == "1":
+        return "inactive"
     cli = os.getenv("ORCA_CLI_COMMAND")
-    if not handle or not tab or not cli or not os.path.isabs(cli) or os.getenv("AGENTS_STATUS_DISABLE") == "1":
+    # On Linux, "orca" may be the screen reader. Never override a configured CLI.
+    if not cli and sys.platform == "darwin":
+        cli = shutil.which("orca-dev" if os.getenv("ORCA_DEV_REPO_ROOT") else "orca")
+    if not cli or not os.path.isabs(cli):
         return "inactive"
     directory = Path.home() / ".local/state/agents-core/session-status"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

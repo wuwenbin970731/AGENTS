@@ -49,7 +49,7 @@ python3 skills/task-orchestration/scripts/sessionctl.py terminal-status --expect
 
 ### 可选的 Terminal 状态 Hook
 
-[session-status](skills/session-status/SKILL.md) 使用当前 Orca 环境导出的 CLI 和标签绑定，在同一台机器上更新单面板终端。Hook 不启动 Agent，不向终端输入内容，不改变审批结果，不修改持久化会话名称。Orca Chat 仍由客户端和编排协议维护。安装项目 Skill 不会自动安装用户 Hook。
+[session-status](skills/session-status/SKILL.md) 优先使用当前 Orca 环境导出的 `ORCA_CLI_COMMAND` 绝对路径。macOS 缺少该变量时从 `PATH` 查找 `orca`（设置了 `ORCA_DEV_REPO_ROOT` 时查找 `orca-dev`），仅接受绝对路径。脚本核对终端和标签绑定，在同一台机器上更新单面板终端。Hook 不启动 Agent，不向终端输入内容，不改变审批结果，不修改持久化会话名称。Orca Chat 仍由客户端和编排协议维护。安装项目 Skill 不会自动安装用户 Hook。
 
 | 安装参数 | 用户配置 | 支持的事件 |
 | --- | --- | --- |

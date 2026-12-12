@@ -123,6 +123,34 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             self.assertIn(r.stdout.strip(), ("", "{}"))
 
+    def test_macos_path_fallback(self):
+        os.environ.update(ORCA_TAB_ID="tab", ORCA_TERMINAL_HANDLE="handle")
+        for dev, name in (("", "orca"), ("dev", "orca-dev")):
+            os.environ["ORCA_DEV_REPO_ROOT"] = dev
+            with self.subTest(name=name), patch.object(sys, "platform", "darwin"), \
+                    patch.object(hook.shutil, "which", return_value="/bin/" + name) as which, \
+                    patch.object(subprocess, "run", side_effect=OSError) as run:
+                self.assertEqual(hook.invoke("codex", "start", self.data), "unavailable")
+                which.assert_called_once_with(name)
+                self.assertEqual(run.call_args.args[0][:3], ["/bin/" + name, "terminal", "list"])
+
+    def test_cli_precedence_and_guards(self):
+        os.environ.update(ORCA_TAB_ID="tab", ORCA_TERMINAL_HANDLE="handle")
+        with patch.object(hook.shutil, "which") as which, patch.object(sys, "platform", "darwin"):
+            with patch.dict(os.environ, ORCA_CLI_COMMAND="/custom/orca"), \
+                    patch.object(subprocess, "run", side_effect=OSError) as run:
+                self.assertEqual(hook.invoke("codex", "start", self.data), "unavailable")
+                self.assertEqual(run.call_args.args[0][0], "/custom/orca")
+            for env in (dict(AGENTS_STATUS_DISABLE="1"), dict(ORCA_CLI_COMMAND="relative")):
+                with patch.dict(os.environ, env):
+                    self.assertEqual(hook.invoke("codex", "start", self.data), "inactive")
+            with patch.object(sys, "platform", "linux"):
+                self.assertEqual(hook.invoke("codex", "start", self.data), "inactive")
+            which.assert_not_called()
+            for result in (None, "relative/orca"):
+                which.return_value = result
+                self.assertEqual(hook.invoke("codex", "start", self.data), "inactive")
+
     def test_private_state_contains_no_payload(self):
         os.environ.update(ORCA_CLI_COMMAND="/missing", ORCA_TAB_ID="tab", ORCA_TERMINAL_HANDLE="handle")
         self.assertEqual(hook.invoke("codex", "start", dict(self.data, prompt="secret input")), "unavailable")
