@@ -149,7 +149,7 @@ AGENTS Core：https://github.com/wuwenbin970731/AGENTS.git
 
 准备条件：
 
-1. 配置 `core_checkout`、目标 repos、当前客户端实际使用的 `global_targets`；默认全部 enabled，发起仓库在清单内也参与，可指定子集。Agent 可在配置中指定，也可本轮用 `--agent` 覆盖；并发默认 3，可调整。
+1. 配置 `core_checkout`、目标 repos、当前客户端实际使用的 `global_targets`；默认全部 enabled，发起仓库在清单内也参与，可指定子集。分仓模式的 Agent 可在配置中指定，也可本轮用 `--agent` 覆盖；并发默认 3，可调整。
 2. 建立独立控制目录，按本文首次安装流程同时生成系统级与控制项目 dry-run，合并 Review 后再安装。控制目录不得嵌套在 Core 或目标仓库；批次状态与 Core 源分离。
 3. Core 功能必须先正式发布到 origin/main。prepare 会认证 fetch 并固定完整 SHA，使用干净的独立快照；不把本地未提交实现当成正式源，也不在刷新失败时回退缓存。
 
@@ -160,11 +160,16 @@ AGENTS Core：https://github.com/wuwenbin970731/AGENTS.git
 python3 /path/to/AGENTS/scripts/core_sync.py inspect
 
 # 准备控制 Task/Subtasks 与固定源；不写系统级/下游目标
-python3 /path/to/AGENTS/scripts/core_sync.py prepare --agent codex
+python3 /path/to/AGENTS/scripts/core_sync.py prepare --execution local
 
 # prepare 返回 batch 路径后，生成中文编排执行树
 python3 /path/to/AGENTS/scripts/core_sync.py render --batch <batch-path>
+python3 /path/to/AGENTS/scripts/core_sync.py preview-all --batch <batch-path>
 ```
+
+Skill 优先在当前会话集中并发处理，使用各项目自己的目录和规则，统一汇报。批量预览只比较文件，仍需逐仓补充语义提案并经用户批准后执行。恢复时沿用原批次，已存在的预览不会自动刷新。
+
+需要独立 Orca 会话时改用 `prepare --execution orca --agent codex --current-surface terminal`（示例发起会话为 terminal），先审阅编排，再分仓预览。CLI 省略 `--execution` 时保留原 Orca 行为。
 
 可在任意下游 repo 的 Agent 会话中复制以下指令（也适用于尚未安装新 Skill 的旧下游）：
 
@@ -177,7 +182,7 @@ python3 /path/to/AGENTS/scripts/core_sync.py render --batch <batch-path>
 
 准备固定 Core 版本和各 repo 的 Subtask，
 展示中文执行树供我 Review。
-编排获批后并行预览，再汇总系统级与项目级更新提案。
+在当前会话集中并行预览，再汇总系统级与项目级更新提案。
 等我批准具体变化后再应用和验证，不自动提交或推送。
 ```
 

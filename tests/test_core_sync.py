@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/core-sync/scripts/core_sync.py"
@@ -93,6 +94,71 @@ class CoreSyncTest(unittest.TestCase):
         self.batch.approve(review["review_digest"], selection, "用户明确批准该具体提案")
         return review
 
+    def test_local_cli_previews_without_workers_and_keeps_review_gates(self):
+        self.registry["defaults"]["agent"] = None
+        self.save_config()
+        entry = ROOT / "scripts/core_sync.py"
+        result = json.loads(command(sys.executable, entry, "prepare", "--execution", "local",
+                                    "--config", self.config_path, cwd=self.root))
+        folder = Path(result["batch"])
+        batch = core.Batch(folder)
+        parent = self.control / batch.data["task"]["path"]
+        self.assertNotIn("plan.json", parent.read_text())
+        self.assertFalse((parent.parent / "orchestration/plan.json").exists())
+        self.assertIn("当前会话集中执行", batch.render())
+        self.assertNotIn("worker", batch.render())
+        before = (self.a / "AGENTS.md").read_bytes()
+        summary = json.loads(command(sys.executable, entry, "preview-all", "--batch", folder))
+        self.assertEqual(set(summary["projects"]), {"a", "b"})
+        self.assertFalse(summary["globals"]["codex"]["reused"])
+        self.assertFalse((self.root / "user/AGENTS.md").exists())
+        self.assertEqual((self.a / "AGENTS.md").read_bytes(), before)
+        with self.assertRaisesRegex(ValueError, "语义提案"):
+            batch.review()
+        for key in ("a", "b"):
+            batch.preview(key, self.proposal)
+        self.assertTrue(core.Batch(folder).preview_all()["projects"]["a"]["reused"])
+        review = batch.review()
+        self.assertEqual(review["execution"], "local")
+        batch.approve(review["review_digest"], {"projects": {"a": ["AGENTS.md"]}}, "测试批准")
+        self.assertTrue(batch.gate_project("a")["apply_allowed"])
+        with self.assertRaisesRegex(ValueError, "未获批准"):
+            batch.gate_project("b")
+        (self.a / "AGENTS.md").write_text("local edit")
+        with self.assertRaisesRegex(ValueError, "输入已变化"):
+            batch.gate_project("a")
+        command(sys.executable, entry, "close", "--batch", folder, "--basis", "测试结束")
+        with self.assertRaisesRegex(ValueError, "已关闭"):
+            batch.preview_all()
+
+    def test_local_preview_parallelism_and_recovery(self):
+        result = core.prepare(self.save_config(), execution="local", max_parallel=2)
+        batch = core.Batch(result["batch"])
+        barrier = threading.Barrier(2, timeout=10)
+        preview = batch.preview
+
+        def concurrent_preview(key):
+            barrier.wait()
+            return preview(key)
+
+        batch.preview = concurrent_preview
+        with core.lock(batch.folder / "preview-all.lock"):
+            with self.assertRaisesRegex(ValueError, "正在写入"):
+                batch.preview_all()
+        self.assertTrue(all(v["status"] == "ready" for v in batch.preview_all()["projects"].values()))
+
+    def test_local_rejects_worker_flags_and_skips_blocked_targets(self):
+        config = self.save_config()
+        with self.assertRaisesRegex(ValueError, "集中模式"):
+            core.prepare(config, execution="local", surface="chat")
+        (self.b / ".tasks/agent-core.json").unlink()
+        result = core.prepare(config, execution="local", max_parallel=1)
+        batch = core.Batch(result["batch"])
+        self.assertEqual(batch.data["max_parallel"], 1)
+        projects = batch.preview_all()["projects"]
+        self.assertEqual(projects["b"], {"status": "blocked", "reused": True})
+        self.assertEqual(projects["a"]["status"], "ready")
+
     def test_prepare_pins_fetched_commit_creates_tasks_without_target_writes(self):
         before = (self.a / "AGENTS.md").read_bytes()
         record = self.prepare()
@@ -101,6 +167,8 @@ class CoreSyncTest(unittest.TestCase):
         self.assertEqual((self.a / "AGENTS.md").read_bytes(), before)
         self.assertFalse((self.root / "user/AGENTS.md").exists())
         self.assertEqual(git(self.batch.source, "status", "--porcelain"), "")
+        with self.assertRaisesRegex(ValueError, "仅用于集中"):
+            self.batch.preview_all()
         tree = self.batch.render()
         self.assertIn("项目预览 [并行；最多 2", tree)
         self.assertIn("Core同步 · S1 · a", tree)
@@ -130,6 +198,8 @@ class CoreSyncTest(unittest.TestCase):
             with self.subTest(target=target):
                 result = core.prepare(self.save_config(), ["a"], surface=target or "same", current_surface="chat")
                 batch = core.Batch(Path(result["batch"]))
+                suffix = batch.data["id"].rsplit("-", 1)[1]
+                self.assertIn(f"-sync-{suffix}-a", batch.data["repos"]["a"]["task"]["id"])
                 parent = self.control / batch.data["task"]["path"]
                 plan = json.loads((parent.parent / "orchestration/plan.json").read_text())
                 self.assertEqual(plan["origin"]["surface"], "chat")

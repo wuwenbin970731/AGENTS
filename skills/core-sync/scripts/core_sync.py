@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -233,14 +234,15 @@ def task(source, control, *args):
     return json.loads(run([sys.executable, source / "skills/task-runtime/scripts/taskctl.py", "--root", control, *args]))
 
 
-def fill_task(source, control, folder, meta, body):
+def fill_task(source, control, folder, meta, body, *, local=False):
     entry = run([sys.executable, source / "skills/task-runtime/scripts/taskctl.py", "--root", control, "show", meta["id"], "--entry"])
     end = entry.index("\n---\n", 4) + 5
     temporary = folder / (meta["id"] + ".md")
     header = entry[:end]
-    header = re.sub(r"(?m)^checkpoint:.*$", 'checkpoint: "批次准备完成，等待编排或内容 Review"', header)
-    header = re.sub(r"(?m)^next_action:.*$", 'next_action: "核对真实 workspace 与批准，先预览后获批应用"', header)
-    if meta["mode"] == "rigorous":
+    checkpoint = "当前会话集中执行，已固定源和选集" if local else "批次准备完成，等待编排或内容 Review"
+    header = re.sub(r"(?m)^checkpoint:.*$", f'checkpoint: "{checkpoint}"', header)
+    header = re.sub(r"(?m)^next_action:.*$", 'next_action: "核对目标目录与规则，先预览后获批应用"', header)
+    if not local and meta["mode"] == "rigorous":
         header = re.sub(r"(?m)^status:.*$", "status: awaiting_user", header)
         header = re.sub(r"(?m)^design_status:.*$", "design_status: awaiting_user", header)
     temporary.write_text(header + "\n" + body, encoding="utf-8")
@@ -251,19 +253,26 @@ def fill_task(source, control, folder, meta, body):
 
 
 def prepare(config, selected=None, agent=None, max_parallel=None, surface="same", current_surface=None,
-            current_source="user_declared"):
+            current_source="user_declared", execution="orca"):
     control_config = load(safe(config.control, ".tasks/config.json"))
     need(control_config.get("managed_by") == MARKER and control_config.get("task_schema") == 5,
          "请先按 README 完成控制工作区的首次安装 Review")
     need(config.globals, "先显式配置当前客户端实际使用的系统级目标")
-    agent = agent or config.agent
+    need(execution in {"local", "orca"}, "执行模式无效")
+    local = execution == "local"
     parallel = config.parallel if max_parallel is None else max_parallel
-    need(isinstance(agent, str) and agent.strip(), "先配置或用 --agent 明确本轮 Agent，不推断当前模型")
     need(type(parallel) is int and 1 <= parallel <= 32, "本轮 max_parallel 须为 1 至 32")
-    need(surface in {"same", "terminal", "chat"} and current_surface in {None, "terminal", "chat"}, "载体选择无效")
-    need(current_source in {"runtime_verified", "user_declared"}, "当前会话来源无效")
-    need(surface != "same" or current_surface is not None, "请提供已核实的 --current-surface 或显式 --surface；不从环境变量名猜测当前载体")
-    resolved_surface = current_surface if surface == "same" else surface
+    if local:
+        need(agent is None and surface == "same" and current_surface is None and current_source == "user_declared",
+             "集中模式不接受 worker Agent 或载体参数")
+        resolved_surface = None
+    else:
+        agent = agent or config.agent
+        need(isinstance(agent, str) and agent.strip(), "先配置或用 --agent 明确本轮 Agent，不推断当前模型")
+        need(surface in {"same", "terminal", "chat"} and current_surface in {None, "terminal", "chat"}, "载体选择无效")
+        need(current_source in {"runtime_verified", "user_declared"}, "当前会话来源无效")
+        need(surface != "same" or current_surface is not None, "请提供已核实的 --current-surface 或显式 --surface；不从环境变量名猜测当前载体")
+        resolved_surface = current_surface if surface == "same" else surface
     report = inspect(config, selected)
     need(any(r["status"] == "ready" for r in report["repos"]), "没有可预览目标")
     store = safe(config.control, ".tasks/.state/core-sync")
@@ -288,10 +297,11 @@ def prepare(config, selected=None, agent=None, max_parallel=None, surface="same"
         git(source, "remote", "set-url", "origin", origin)
         need(load(source / ".tasks/config.json").get("managed_by") == MARKER, "刷新后的源不是 AGENTS Core")
         copy_map(source)
-        need((source / "skills/core-sync/SKILL.md").is_file() and (source / "skills/task-orchestration/scripts/planctl.py").is_file(),
-             "origin/main 尚未发布批量同步能力，先发布已验证版本；不使用 dirty 工作树替代")
-        plan_tools = runpy.run_path(str(source / "skills/task-orchestration/scripts/planctl.py"))
-        need(callable(plan_tools.get("resolve")), "origin/main 尚未发布双模式编排 schema 3；不使用 dirty 工作树替代")
+        need((source / "skills/core-sync/SKILL.md").is_file(), "固定源缺少 core-sync Skill")
+        if not local:
+            need((source / "skills/task-orchestration/scripts/planctl.py").is_file(), "固定源缺少 planctl")
+            plan_tools = runpy.run_path(str(source / "skills/task-orchestration/scripts/planctl.py"))
+            need(callable(plan_tools.get("resolve")), "origin/main 尚未发布双模式编排 schema 3；不使用 dirty 工作树替代")
         readme = (source / "README.md").read_text()
         heading = "### Core 更新后同步已有项目"
         need(heading in readme, "固定版本缺少 README 更新协议")
@@ -302,25 +312,33 @@ def prepare(config, selected=None, agent=None, max_parallel=None, surface="same"
         write(folder / "preparation.json", journal)
         batch = {"schema": 1, "id": batch_id, "environment": environment(), "config_path": str(config.path), "config_digest": config.fingerprint,
                  "source_commit": commit, "source_origin": origin, "source": str(source), "control": str(config.control), "task": parent,
-                 "agent": agent, "surface": resolved_surface, "surface_policy": surface,
+                 "execution": execution, "agent": agent, "surface": resolved_surface, "surface_policy": None if local else surface,
                  "current_surface": current_surface, "max_parallel": parallel, "globals": config.globals, "repos": {}}
+        stage = "当前会话集中执行，待预览" if local else "待编排批准，先预览"
+        # taskctl 按秒生成时间戳，同一仓库连续创建批次时需要跨批次区分子任务。
+        batch_suffix = batch_id.rsplit("-", 1)[1]
         for row in report["repos"]:
-            child = task(source, config.control, "new", "同步 " + row["id"], "--slug", "sync-" + row["id"], "--parent", parent["id"], "--summary", "预览与合并 Review 后同步该项目，保留本地专属内容并验证", "--status", "pending")
+            child = task(source, config.control, "new", "同步 " + row["id"], "--slug", f"sync-{batch_suffix}-{row['id']}", "--parent", parent["id"], "--summary", "预览与合并 Review 后同步该项目，保留本地专属内容并验证", "--status", "pending")
             journal["created_tasks"].append(child["id"])
             write(folder / "preparation.json", journal)
             child = fill_task(source, config.control, folder, child,
-                              f"# 同步 {row['id']}\n\n## 任务契约\n\n- 目标：按本轮固定 Core 提交更新配置目标 {row['id']}。\n- 完成标准：系统级/项目级合并 Review 后，仅应用获批文件；验证并记录保留、拒绝和未完成项。\n- 范围：目标由环境私有配置定位；不修改共享系统级文件，不自动提交或推送。\n\n## 当前工作状态\n\n- 状态：待编排批准，先预览，不写目标。\n- 固定 Core：{commit}。\n- 主 Task：{parent['id']}；批次：{batch_id}。\n- 按固定 Core README 更新协议执行；实际回执和路径只放环境私有状态。\n\n## 按需上下文地图\n\n| 资源 | 保存内容 | 读取条件 |\n|---|---|---|\n")
+                              f"# 同步 {row['id']}\n\n## 任务契约\n\n- 目标：按本轮固定 Core 提交更新配置目标 {row['id']}。\n- 完成标准：系统级/项目级合并 Review 后，仅应用获批文件；验证并记录保留、拒绝和未完成项。\n- 范围：目标由环境私有配置定位；不修改共享系统级文件，不自动提交或推送。\n\n## 当前工作状态\n\n- 状态：{stage}，不写目标。\n- 固定 Core：{commit}。\n- 主 Task：{parent['id']}；批次：{batch_id}。\n- 按固定 Core README 更新协议执行；实际回执和路径只放环境私有状态。\n\n## 按需上下文地图\n\n| 资源 | 保存内容 | 读取条件 |\n|---|---|---|\n", local=local)
             batch["repos"][row["id"]] = {**config.repos[row["id"]], "task": child, "initial": row}
             if row["status"] == "blocked":
                 write(folder / "repos" / row["id"] / "preview.json", {"status": "blocked", "reason": row["reason"]})
+        plan_link = "" if local else "| orchestration/plan.json | 对应稳定 Task ID 的并行策略 | 使用 task-orchestration 校验和调度时 |\n"
         parent = fill_task(source, config.control, folder, parent,
-                           f"# Core 批量同步 {batch_id}\n\n## 任务契约\n\n- 目标：同一环境内对冻结选集执行并行预览和获批同步。\n- 完成标准：每目标实际验证或明确记录失败/阻塞；不把部分失败视为全批成功。\n- 非目标：不跨环境扇出，不自动提交/推送。\n\n## 当前工作状态\n\n- 固定 Core：{commit}。\n- 编排执行树待用户 Review；内容提案另行合并 Review。\n- 批次私有状态由本轮返回的 batch 定位；不把源检出作为控制工作区。\n\n## 按需上下文地图\n\n| 资源 | 保存内容 | 读取条件 |\n|---|---|---|\n| orchestration/execution-tree.md | 中文批量编排执行树 | 编排 Review 与恢复调度时 |\n| orchestration/plan.json | 对应稳定 Task ID 的并行策略 | 使用 task-orchestration 校验和调度时 |\n")
+                           f"# Core 批量同步 {batch_id}\n\n## 任务契约\n\n- 目标：同一环境内对冻结选集执行并行预览和获批同步。\n- 完成标准：每目标实际验证或明确记录失败/阻塞；不把部分失败视为全批成功。\n- 非目标：不跨环境扇出，不自动提交/推送。\n\n## 当前工作状态\n\n- 固定 Core：{commit}。\n- {stage}，内容提案合并 Review。\n- 批次私有状态由本轮返回的 batch 定位；不把源检出作为控制工作区。\n\n## 按需上下文地图\n\n| 资源 | 保存内容 | 读取条件 |\n|---|---|---|\n| orchestration/execution-tree.md | 中文批量编排执行树 | 编排 Review 与恢复调度时 |\n{plan_link}", local=local)
         batch["task"] = parent
         write(folder / "batch.json", batch)
-        execution = Batch(folder)
+        prepared = Batch(folder)
         root_directory = safe(config.control, parent["path"]).parent
         (root_directory / "orchestration").mkdir()
-        (root_directory / "orchestration/execution-tree.md").write_text(execution.render(), encoding="utf-8")
+        (root_directory / "orchestration/execution-tree.md").write_text(prepared.render(), encoding="utf-8")
+        result = {"batch": str(folder), "source_commit": commit, "task_id": parent["id"],
+                  "repos": report["repos"], "execution": execution}
+        if local:
+            return result
         nodes = [{"task_id": parent["id"], "title": "批量 Core 同步", "children": [r["task"]["id"] for r in batch["repos"].values()],
                   "known_children": [r["task"]["id"] for r in batch["repos"].values()], "mode": "parallel", "depends_on": [],
                   "completion_criteria": ["各项目按批准完成验证，或明确记录未完成项；批次无未说明失败"]}]
@@ -342,7 +360,7 @@ def prepare(config, selected=None, agent=None, max_parallel=None, surface="same"
                                       "external_dependencies": external, "max_parallel": parallel},
                                      current_surface, surface, current_source)
         write(root_directory / "orchestration/plan.json", plan)
-        return {"batch": str(folder), "source_commit": commit, "task_id": parent["id"], "repos": report["repos"]}
+        return result
 
 
 class Batch:
@@ -364,6 +382,26 @@ class Batch:
     def repo(self, key):
         need(key in self.data["repos"], "repo 不在冻结选集中")
         return self.data["repos"][key]
+
+    def preview_all(self):
+        """中央协调者首次比较或补齐缺失项，不覆盖已有提案。"""
+        need(self.data.get("execution") == "local", "preview-all 仅用于集中模式")
+        limit = self.data["max_parallel"]
+        need(type(limit) is int and 1 <= limit <= 32, "无效的并发上限")
+
+        def compare(kind, key, preview):
+            path = self.folder / kind / key / "preview.json"
+            cached = path.is_file()
+            item = load(path) if cached else preview(key)
+            return {"status": item["status"], "reused": cached}
+
+        with lock(self.folder / "preview-all.lock"):
+            need(not (self.folder / "closed.json").exists(), "批次已关闭")
+            shared = {key: compare("globals", key, self.preview_global) for key in self.data["globals"]}
+            with ThreadPoolExecutor(max_workers=limit) as pool:
+                jobs = {key: pool.submit(compare, "repos", key, self.preview) for key in self.data["repos"]}
+                projects = {key: job.result() for key, job in jobs.items()}
+        return {"globals": shared, "projects": projects}
 
     def preview(self, key, proposal=None, observed=()):
         repo, source = self.repo(key), self.source
@@ -442,6 +480,8 @@ class Batch:
             need(path.is_file(), f"系统级 {key} 尚未预览")
             globals_[key] = load(path)
         payload = {"source_commit": self.data["source_commit"], "projects": projects, "globals": globals_}
+        if self.data.get("execution") == "local":
+            payload.update(execution="local", max_parallel=self.data["max_parallel"])
         return {"review_digest": digest(payload), **payload}
 
     def approve(self, expected, selection, basis):
@@ -579,16 +619,22 @@ class Batch:
         lines = ["# Core 批量更新执行树", "", "固定 Core：`" + self.data["source_commit"] + "`", "", "```text", "本轮批次 [主 Agent 协调；内容 Review 前不写目标]", "├── 系统级预览 [主 Agent 去重处理]"]
         for key in self.data["globals"]:
             lines.append("│   └── " + key)
-        lines.append("├── 项目预览 [并行；最多 " + str(self.data["max_parallel"]) + " 个 worker]")
+        local = self.data.get("execution") == "local"
+        unit = "个项目，当前会话集中执行，不开子会话" if local else "个 worker"
+        lines.append(f"├── 项目预览 [并行；最多 {self.data['max_parallel']} {unit}]")
         for key, repo in self.data["repos"].items():
+            if local:
+                status = "可预览" if repo["initial"]["status"] == "ready" else "阻塞，跳过"
+                lines.append(f"│   ├── {repo['task']['subtask_key']} {key} [{status}]")
+                continue
             lines.append(f"│   ├── {repo['task']['subtask_key']} {key} [Agent：{self.data['agent']}；载体：{self.data.get('surface', 'terminal')}；名称：Core同步 · {repo['task']['subtask_key']} · {key}；{('可预览' if repo['initial']['status'] == 'ready' else '阻塞，不启动')}]")
-        lines += ["├── 合并更新提案 [用户 Review；可批准部分目标/文件]", "├── 获批系统级变化 [主 Agent 应用、核对结果]", "└── 获批项目 [并行应用与验证；复用对应 Subtask]", "```", "", "编排批准与内容批准分开记录；blocked 目标不启动 worker。每个 worker 在其目标仓库执行，Subtask 入口保存在共享控制工作区。"]
+        lines += ["├── 合并更新提案 [用户 Review；可批准部分目标/文件]", "├── 获批系统级变化 [主 Agent 应用、核对结果]", "└── 获批项目 [并行应用与验证；复用对应 Subtask]", "```", "", "每个项目使用冻结的目标目录，逐仓核对规则和批准范围。" if local else "编排批准与内容批准分开记录；blocked 目标不启动 worker。每个 worker 在其目标仓库执行，Subtask 入口保存在共享控制工作区。"]
         return "\n".join(lines) + "\n"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("inspect", "prepare", "render", "preview", "preview-global", "review", "approve", "gate", "gate-global", "record-global", "record-project", "render-review", "close"))
+    parser.add_argument("command", choices=("inspect", "prepare", "render", "preview", "preview-all", "preview-global", "review", "approve", "gate", "gate-global", "record-global", "record-project", "render-review", "close"))
     parser.add_argument("--config", type=Path, default=Path.home() / ".config/agents-core/repos.json")
     parser.add_argument("--batch", type=Path)
     parser.add_argument("--repo", action="append")
@@ -599,6 +645,7 @@ def main():
     parser.add_argument("--review-digest")
     parser.add_argument("--selection", type=Path)
     parser.add_argument("--basis")
+    parser.add_argument("--execution", choices=("local", "orca"), help="prepare 执行模式：当前会话集中处理或 Orca 分仓执行（兼容默认）")
     parser.add_argument("--agent", help="prepare 的本轮 Agent 覆盖，不修改配置")
     parser.add_argument("--max-parallel", type=int, help="prepare 的本轮并发上限覆盖")
     parser.add_argument("--surface", choices=("same", "terminal", "chat"), default="same", help="prepare 的目标载体；默认跟随当前会话")
@@ -606,19 +653,21 @@ def main():
     parser.add_argument("--current-source", choices=("runtime_verified", "user_declared"), default="user_declared")
     args = parser.parse_args()
     try:
+        need(args.execution is None or args.command == "prepare", "执行模式仅在 prepare 时确定")
         if args.command in {"inspect", "prepare"}:
             config = Config(args.config)
             result = inspect(config, args.repo) if args.command == "inspect" else prepare(config, args.repo, args.agent, args.max_parallel,
-                                                                                     args.surface, args.current_surface, args.current_source)
+                                                                                     args.surface, args.current_surface, args.current_source, args.execution or "orca")
         else:
             need(args.batch is not None, "需要 --batch")
             if args.command == "close":
                 record = args.batch / "batch.json"
                 data = load(record if record.exists() else args.batch / "preparation.json")
                 need(data["environment"] == environment(), "不能关闭其他环境批次")
-                need(args.basis and args.basis.strip(), "关闭批次需要明确依据；先核对所有 worker 已停止/结束")
-                write(args.batch / "closed.json", {"basis": args.basis, "closed_at": datetime.now(timezone.utc).isoformat()})
-                print(json.dumps({"closed": True, "note": "关闭登记不证明 worker 已停止；由协调者核对实际状态"}, ensure_ascii=False))
+                need(args.basis and args.basis.strip(), "关闭批次需要明确依据；先核对所有并发操作已结束")
+                with lock(args.batch / "preview-all.lock"):
+                    write(args.batch / "closed.json", {"basis": args.basis, "closed_at": datetime.now(timezone.utc).isoformat()})
+                print(json.dumps({"closed": True, "note": "关闭登记不终止进程，需先核对实际状态"}, ensure_ascii=False))
                 return 0
             batch = Batch(args.batch)
             if args.command in {"render", "render-review"}:
@@ -634,6 +683,9 @@ def main():
             elif args.command in {"preview-global", "gate-global", "record-global"}:
                 need(args.target, "需要 --target 的配置 id")
                 result = {"preview-global": batch.preview_global, "gate-global": batch.gate_global, "record-global": batch.record_global}[args.command](args.target)
+            elif args.command == "preview-all":
+                need(not (args.repo or args.target or args.proposal_file or args.observe), "preview-all 使用完整冻结选集，单项请用 preview 或 preview-global")
+                result = batch.preview_all()
             elif args.command == "review":
                 result = batch.review()
             elif args.command == "approve":
