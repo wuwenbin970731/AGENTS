@@ -47,6 +47,36 @@ python3 skills/task-orchestration/scripts/sessionctl.py terminal-status --expect
 
 若环境没有 Orca 或缺少对应载体的改名命令，先核对当前客户端的官方改名方式。只有能确认它修改的是当前会话标题时才使用。例如可向用户说明「当前环境没有 Orca，已用客户端原生命令更新会话标题。」若没有合适的接口，说明已跳过。同一情况只提示一次。权限错误或结果不明时，不切换工具重复写入。
 
+### 可选的 Terminal 状态 Hook
+
+[session-status](skills/session-status/SKILL.md) 使用当前 Orca 环境导出的 CLI 和标签绑定，在同一台机器上更新单面板终端。Hook 不启动 Agent，不向终端输入内容，不改变审批结果，不修改持久化会话名称。Orca Chat 仍由客户端和编排协议维护。安装项目 Skill 不会自动安装用户 Hook。
+
+| 安装参数 | 用户配置 | 支持的事件 |
+| --- | --- | --- |
+| `codex` | `$CODEX_HOME/hooks.json`，默认 `~/.codex/hooks.json` | 用户输入、权限请求、工具结束、回合结束、中断 |
+| `traex` | `$TRAECLI_HOME/hooks.json`，默认 `~/.trae/cli/hooks.json` | 用户输入、权限请求、工具成功或失败、回合结束 |
+| `gemini` | `~/.gemini/settings.json` | BeforeAgent、ToolPermission 通知、AfterTool、AfterAgent |
+| `agy` | `~/.gemini/config/hooks.json` | 首次 PreInvocation、PostToolUse、Stop。按停止原因识别取消、失败和后台等待 |
+
+从可信 Core 根目录运行，每个客户端分别确认。先查看脚本和预览，再将返回的完整摘要传给同一条命令。
+
+```bash
+python3 scripts/install_status_hooks.py --client codex
+python3 scripts/install_status_hooks.py --client codex --approve-plan <预览摘要>
+python3 skills/session-status/scripts/status.py show
+python3 scripts/install_status_hooks.py --client codex --remove
+```
+
+卸载也须在带 `--remove` 的预览后追加对应的 `--approve-plan`。安装器保留其他处理器的顺序，配置须为标准 JSON。按内容哈希保存脚本副本和原文件备份到 `~/.local/share/agents-core/session-status/`，卸载只移除本工具注册项，保留备份与快照。更新 Core 后重新预览安装以升级。不要手工修改已安装副本。Codex、TraeX 按客户端提示在 `/hooks` 审阅对应命令并信任。新开会话验证。设置 `AGENTS_STATUS_DISABLE=1` 可在启动前禁用。
+
+每次只按环境句柄与 tab ID 找到当前标签，核对工作区、实例及面板归属。使用本地锁避免同一标签并发改名。状态缓存在 `~/.local/state/agents-core/session-status/`，仅包含状态、时间和标识摘要，不保存提示、工具内容、回复或标题原文。工具后检查按间隔节流，手动修改正文、绑定不清或运行标题不匹配时跳过。没有后台轮询。对改名没有可靠回执时以现场核验为准。
+
+```bash
+# 明确需要用户决策，或完成了验收
+python3 skills/session-status/scripts/status.py decision
+python3 skills/session-status/scripts/status.py done
+```
+
 ### Orca 中的 Codex 会话名称
 
 使用 `task-orchestration` 启动 Codex Subtask 时，中文执行树会展示 terminal 名与持久化会话名；会话名默认与 terminal 名一致，也可用 `session_name` 单独指定。主 Agent 获得可靠 thread 绑定后立即从外部命名，不向运行中的终端输入 `/status` 或 `/rename`。
