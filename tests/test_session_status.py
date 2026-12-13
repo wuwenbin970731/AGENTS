@@ -91,13 +91,15 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(hook.display(s, "h", "t", rename), "verified")
 
     def test_follow_current_title_without_rebinding(self):
-        self.state.update(base=hook.digest("旧标题"), identity="i", status="done")
+        self.state.update(identity="i", status="done")
         for label, running, expected in (
             ("人工修改", "人工修改", "✅ 人工修改"),
             ("🔴 DiffusionNFT · S5 · 评分", "🤖 旧标题", "✅ DiffusionNFT · S5 · 评分"),
             ("📚  实验 🤖 A ", "⠸ task | repo", "✅ 📚  实验 🤖 A "),
             ("Terminal", "🤖 实验 B", "✅ 实验 B"),
         ):
+            self.state.pop("title_digest", None)
+            self.state["base"] = hook.digest("旧标题")
             before = ("i", label, running)
             after = ("i", "Terminal" if label == "Terminal" else expected, expected)
             def rename(*args):
@@ -116,22 +118,73 @@ class StatusTests(unittest.TestCase):
             ([("i", "Terminal", "shell output")], "ambiguous_title"),
             ([("i", "Terminal", "🤖 实验 B")], "running_only"),
             ([("i", "实验 B", "🤖 实验 B")], "running_only"),
-            ([("i", "🤖 实验 B", "shell output")], "verified"),
+            ([("i", "🤖 实验 B", "shell output")], "ambiguous_title"),
+            ([("i", "✅ 旧标题", "🔴 新标题")], "ambiguous_title"),
             ([("other", "新标题", "新标题")], "binding_changed"),
         ):
             with self.subTest(reads=reads), patch.object(hook, "read", side_effect=reads):
                 self.assertEqual(hook.display(self.state, "h", "t", None), result)
 
-    def test_rotating_spinner_does_not_mask_manual_edit(self):
-        initial = ("i", "Terminal", "⠹ task | repo")
-        rotated = ("i", "Terminal", "⠸ task | repo")
-        result = ("i", "Terminal", "🤖 Terminal")
+    def test_frames_do_not_overwrite_missing_or_unrelated_title(self):
+        for running in (None, "", "⠹ task | repo", "⠹ task", "⠹ 固定标题", "Terminal", "bash", "/tmp/test"):
+            self.state["title_digest"] = hook.digest("人工名称")
+            with self.subTest(running=running), patch.object(hook, "read", return_value=("i", "Terminal", running)):
+                self.assertEqual(hook.display(self.state, "h", "t", None), "ambiguous_title")
+        self.state.pop("title_digest")
+        with patch.object(hook, "read", return_value=("i", "Terminal", "⠹ task | repo")):
+            self.assertEqual(hook.display(self.state, "h", "t", None), "ambiguous_title")
+
+    def test_recover_only_confirmed_body_from_moving_frames(self):
+        self.state.update(status="done", title_digest=hook.digest("task"))
+        def rename(*args):
+            self.assertEqual(args[-1], "✅ task")
+            return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+        for suffix in ("task", "task | repo"):
+            initial = ("i", "Terminal", "⠼ " + suffix)
+            rotated = ("i", "Terminal", "⠦ " + suffix)
+            with patch.object(hook, "read", side_effect=[initial, rotated, ("i", "Terminal", "✅ task")]):
+                self.assertEqual(hook.display(self.state, "h", "t", rename), "running_only")
+            for end, reason in ((initial, "ambiguous_title"), (("i", "Terminal", "⠦ other"), "changed_before_write"),
+                                (("i", "Terminal", "人工标题"), "changed_before_write")):
+                with patch.object(hook, "read", side_effect=[initial, end]):
+                    self.assertEqual(hook.display(self.state, "h", "t", None), reason)
+        self.assertNotIn("title_digest", self.step("start", session_id="other"))
+
+    def test_manual_rename_and_stale_layout(self):
+        self.state.update(status="done", title_digest=hook.digest("旧标题"))
+        for label, running, expected in (("Terminal", "人工修改", "人工修改"),
+                                         ("✅ 人工修改", "🔴 新标题", "新标题"),
+                                         ("新标签", "🔴 新标题", "新标签")):
+            before = ("i", label, running)
+            wanted = "✅ " + expected
+            def rename(*args):
+                self.assertEqual(args[-1], wanted)
+                return {"rename": {"handle": "h", "tabId": "t", "title": wanted}}
+            with patch.object(hook, "read", side_effect=[before, before, ("i", label, wanted)]):
+                self.assertEqual(hook.display(self.state, "h", "t", rename), "running_only")
+                self.assertEqual(self.state["title_digest"], hook.digest(expected))
+                self.assertNotIn(expected, json.dumps(self.state, ensure_ascii=False))
+
+    def test_orca_numbered_placeholder_after_title_reset(self):
+        self.state.update(status="done", title_digest=hook.digest("Probe"))
+        def rename(*args):
+            self.assertEqual(args[-1], "✅ Probe")
+            return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+        for label in ("Terminal 5", "Terminal 12", "🤖 Terminal 5"):
+            frames = [("i", label, x) for x in ("⠦ Probe | demo", "⠧ Probe | demo", "✅ Probe")]
+            with patch.object(hook, "read", side_effect=frames):
+                self.assertEqual(hook.display(self.state, "h", "t", rename), "running_only")
+            for running in ("Terminal", "✅ Terminal 5", "⠧ Other | demo"):
+                with patch.object(hook, "read", return_value=("i", label, running)):
+                    self.assertEqual(hook.display(self.state, "h", "t", None), "ambiguous_title")
+
+    def test_post_write_rename_does_not_confirm_old_body(self):
+        original = ("i", "Probe", "Probe")
         def rename(*args):
             return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
-        with patch.object(hook, "read", side_effect=[initial, rotated, result]):
-            self.assertEqual(hook.display(self.state, "h", "t", rename), "running_only")
-        with patch.object(hook, "read", side_effect=[initial, ("i", "Terminal", "人工标题")]):
-            self.assertEqual(hook.display(self.state, "h", "t", None), "changed_before_write")
+        with patch.object(hook, "read", side_effect=[original, original, ("i", "Other", "🤖 Probe")]):
+            self.assertEqual(hook.display(self.state, "h", "t", rename), "changed_after_write")
+            self.assertNotIn("title_digest", self.state)
 
     def test_split_pane_rejected(self):
         layout = dict(terminals=[dict(handle="h", tabId="t", incarnationId="i", worktreeId="w",

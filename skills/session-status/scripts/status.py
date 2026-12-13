@@ -77,6 +77,9 @@ def transition(state, event, data, now):
     if event == "start":
         if data.get("hookEventName") == "PreInvocation" and s.get("active") and s.get("owner") == owner:
             return None
+        if s.get("owner") != owner:
+            s.pop("title_digest", None)
+            s.pop("base", None)
         s.update(owner=owner, active=True, turn=digest(turn) if turn else None,
                  explicit=None, status="working", tool_at=0, requesting=False)
     else:
@@ -126,42 +129,75 @@ def body(title):
     return rest if sep and first in ICONS.values() else title
 
 
+# A frame-shaped string alone does not establish motion.
+# Resetting a custom title can change "Terminal" to "Terminal 5".
+DEFAULT_TITLE = re.compile(r"Terminal(?: [0-9]+)?")
+FRAME = re.compile(r"[⠁-⣿] (.+)")
+
+
 def display(s, handle, tab, call):
     before = read(call, handle, tab)
     identity, label, running = before
     if s.get("identity", identity) != identity:
         return "binding_changed"
-    # Older snapshots pinned the first title. Only the terminal identity is stable.
-    s.pop("base", None)
+    legacy = s.pop("base", None)
     s["identity"] = identity
-    base = body(label)
-    spinner = re.fullmatch(r"[⠁-⣿] (.+ \| .+)", running)
-    # Some Orca versions retain the default layout label after a rename.
-    # A status-prefixed terminal title can be checked again before writing.
-    # Never promote arbitrary process output to a persistent tab title.
-    if label == "Terminal" and not spinner and body(running) != base:
-        if running == body(running):
+    if not isinstance(label, str) or not isinstance(running, str) or not running.strip():
+        return "ambiguous_title"
+    previous = s.get("title_digest") or legacy
+    base, live = body(label), body(running)
+    frame = FRAME.fullmatch(running)
+    placeholder = DEFAULT_TITLE.fullmatch(base)
+    if placeholder:
+        # Orca can report the default layout even after a successful rename.
+        # Never freeze that placeholder over a program's animation.
+        if frame:
+            candidate = body(frame[1].rsplit(" | ", 1)[0])
+            if not previous or digest(candidate) != previous:
+                return "ambiguous_title"
+            base = candidate
+        elif DEFAULT_TITLE.fullmatch(live):
             return "ambiguous_title"
-        base = body(running)
+        else:
+            # A plain rename can follow a confirmed status title. Do not
+            # adopt an initial shell title, path, or a program banner.
+            if live == running and (not previous or " | " in live or "/" in live
+                                    or live in ("bash", "zsh", "fish", "codex")):
+                return "ambiguous_title"
+            base = live
+    elif live != base and not frame:
+        # If the layout still shows our last write, do not restore it over
+        # a newer terminal name. Without a baseline a conflict is ambiguous.
+        if previous == digest(base) and running != live:
+            base = live
+        elif previous != digest(live):
+            return "ambiguous_title"
+    if DEFAULT_TITLE.fullmatch(base):
+        return "ambiguous_title"
     if not base.strip() or len(base) > 196 or body(base) != base or any(ord(c) < 32 for c in base):
         return "unsupported_title"
     desired = ICONS[s["status"]] + " " + base
-    if label == desired:
-        return "verified"
-    if running == desired:
-        return "running_only"
+    if label == desired or running == desired:
+        s["title_digest"] = digest(base)
+        return "verified" if label == desired else "running_only"
     latest = read(call, handle, tab)
     if latest != before:
-        # A rotating spinner may change its first glyph between the two reads.
-        new_spinner = re.fullmatch(r"[⠁-⣿] (.+ \| .+)", latest[2])
-        if latest[:2] != before[:2] or not spinner or not new_spinner or spinner[1] != new_spinner[1]:
+        next_frame = FRAME.fullmatch(latest[2] or "")
+        if latest[:2] != before[:2] or not frame or not next_frame or frame[1] != next_frame[1]:
             return "changed_before_write"
+    elif frame and placeholder:
+        # A static braille-prefixed name might be intentional.
+        return "ambiguous_title"
     receipt = call("rename", "--terminal", handle, "--title", desired)["rename"]
     if (receipt["handle"], receipt["tabId"], receipt["title"]) != (handle, tab, desired):
         return "receipt_mismatch"
     after, actual, running = read(call, handle, tab)
     if after != identity:
         return "binding_changed"
+    if actual not in (label, desired):
+        return "changed_after_write"
+    if actual == desired or running == desired:
+        s["title_digest"] = digest(base)
     if actual == desired:
         return "verified"
     return "running_only" if running == desired else "unverified"
