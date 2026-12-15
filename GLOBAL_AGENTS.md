@@ -45,7 +45,7 @@
 - 已启用 `session-status` Hook 的独立 Orca Terminal 由 Hook 维护标签。准备交付、阻塞或等待用户时按该 Skill 显式指定 `done`、`review`、`decision`、`waiting`、`blocked` 或 `paused`，避免重复改名。Hook 不改持久化会话名。未启用时沿用下方流程。
 
 - 多步骤工作开始、状态变化和结束时，优先按 `orca-cli` Skill 更新 Orca 侧边栏可见标题。Chat 用 `chat rename`，Terminal 用 `terminal rename --terminal <已核验句柄> --title "<状态> <标签正文>"`。同步给可安全改名的客户端持久化会话加同一状态，分别回读。无 Orca 或缺少对应命令时使用客户端官方接口。
-- Terminal 先用 `terminal list --include-visual-layouts --json` 核对当前句柄、标签和原标题，回读 `visualLayouts` 中对应 tab 的 `title`。不凭运行标题判断归属，不用 pane 标题代替标签。分屏归属不清时跳过。编排任务由协调者按已核验的绑定统一更新，避免重复写入。
+- Terminal 先用 `terminal list --include-visual-layouts --json` 核对当前句柄、标签和原标题，回读 `visualLayouts` 中对应 tab 的 `title`。不凭运行标题判断归属，不用 pane 标题代替标签。分屏归属不清时跳过。编排任务由协调者按已核验的绑定逐项指定写入方。新 Worker 可按 task-orchestration 委派初始化自己的标题，移交后由协调者维护。Hook 独占的标签不重复写入。
 - 只替换本规则添加的状态前缀，保留各自标题正文和人工改名。目标不明、权限不足或结果不确定时停止该项改名，不换工具重试，不改无关会话、终端或会话存储。
 - Orca 正常改名时无需额外说明。使用备用方式或无法改名时，在下一次回复中简述原因、采用的方式和结果。同一会话内情况未变只报告一次，不阻塞工作或影响剩余任务汇总。
 - 按当前最需要用户关注的状态选一个前缀。🔴 等待用户决策或授权，🟠 等待用户验收，🚧 遇阻且无法自主推进，🤖 正在执行，⏳ 等待外部结果，⏸️ 已暂停，✅ 已满足完成条件。恢复工作或用户接手时及时切换，不因一轮回复结束就标记完成。

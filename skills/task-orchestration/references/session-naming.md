@@ -2,9 +2,15 @@
 
 ## 职责与时机
 
-主 Agent 为每个 Codex attempt 准备预期名称和随机唯一 marker，负责身份校验、外部命名与结果记录。默认会话名等于已 Review 的展示名称（schema 3 的 display_title；旧 schema 2 的 terminal_title），也可在计划中明确 session_name。terminal/chat 的实际载体绑定见 [surfaces.md](surfaces.md)，Orca chat 展示名与 provider 会话名分别核验。改名字不需要子 Agent 执行自然语言请求。
+协调者为每次 attempt 固定已审阅的展示正文（schema 3 的 display_title 或 schema 2 的 terminal_title）、独立的 session_name（默认与展示正文相同）及随机唯一 marker。协调者负责最终核验与记录。
 
-拿到准确绑定后尽早设置，理想情况下在业务工作开始前；若只能初始化后取得 ID，则主 Agent 同时处理，不要求 worker 暂停。初始还没有持久化用户条目时记 pending，等正常生命周期事件/初始化消息到达后再试；不要为命名启动额外模型回合。
+## Worker 初始化与移交
+
+1. 仅在首次派发新实例时按 [brief](execution.md#4-launch-and-worker-brief) 逐项委派。默认由 Worker 初始化能安全绑定的当前 Codex thread 和 Terminal。协调者先核验载体，记录初始标题和写入方。Chat 展示名交协调者。Hook 活跃时由 Hook 独占标签，无法确认独占时跳过该项。缺少委派、旧 brief 或复用实例时 Worker 不写标题，沿用协调者协议。
+2. Worker 用前导中的真实 Task、Dispatch 和正文 marker 构造下方 spec。Codex 先执行 identity。仅在明确授权同一私有 store、同一执行环境且为新线程时执行 `python3 <skill-dir>/scripts/sessionctl.py self-name --spec <private-spec.json> --store <authorized-store> --codex <codex-path>`。此命令仅从当前环境取 ID，复用下方身份核验、锁及写后回读。无法共享时只回传身份。未知来源的已有名称交协调者核实，禁止猜测或强制覆盖。
+3. Terminal 独立按下节核对当前环境句柄与派发绑定、单面板归属和原标题。只有原文已匹配或确认是新建时记录的默认标签才可初始化为 `🤖 <display_title>`。已有目标值只读。不得用运行标题代替布局回读。非 Codex 跳过 Codex 步骤，Chat 跳过 Terminal 步骤。
+4. Worker 完成两项尝试即停止写入，按前导一次 send，正文包含 worker_init（如适用）、attempt、display 与 provider 各自的 verified/pending/conflict/skipped 和原因、handoff=true。发送失败遵循原生恢复协议，不自行重发。无需等待回复，继续业务。最终报告保留初始化结果或证据指针，遵守一次 worker_done 和原生格式。
+5. 协调者在收到与本次派发匹配的移交或确认 Worker 已结束后接管委派项，Hook 独占项除外。不可因沉默抢写。不要假设 send 一定唤醒。每次恢复及 worker_done 时核查未决项，独立验证绑定和两处读回。遗漏初始化消息时从原生绑定或完成证据恢复。仅对确定未执行且可安全写入的项补做命名，身份冲突、人工改名、写入结果不明时保留现场并记录原因。初始条目未持久化时等下一个正常事件再核查，不轮询，不增加模型回合。
 
 禁止向 terminal/chat worker 注入 /status、/rename、额外 prompt 或 resume；不通过 thread/resume 接管 writer，不改数据库或 rollout 文件。命名状态独立于执行、验收和调度：pending/conflict 不阻塞业务，也不作为 completed 的条件。
 
@@ -52,9 +58,9 @@ python3 <skill-dir>/scripts/sessionctl.py environment
 }
 ```
 
-marker 要放进首次业务 spec；实际 worker_task_id/dispatch_id 由 Orca 原生前导提供，coordinator 在收到派发回执后固定。worker 的身份 spec 可以用 preamble 中的准确值构造到其允许写入的私有临时目录，或由协调者在允许共享的私有控制位置提供；不让 worker 修改主 Agent 的命名 store。只读身份本身不要求读项目文件。
+marker 要放进首次业务 spec；实际 worker_task_id/dispatch_id 由 Orca 原生前导提供，coordinator 在收到派发回执后固定。worker 的身份 spec 可以用 preamble 中的准确值构造到其允许写入的私有临时目录，或由协调者在允许共享的私有控制位置提供；只有明确授权的 self-name 可在共享 store 记录自身命名，禁止手工编辑。只读身份本身不要求读项目文件。
 
-worker 使用该实际安装/固定源提供的 helper（没有 helper 就回报 unavailable，不现场复制一套实现）：
+Worker 使用该实际安装/固定源提供的 helper（没有 helper 就回报 unavailable，不现场复制一套实现）：
 
 ```text
 python3 <skill-dir>/scripts/sessionctl.py identity --spec <private-spec.json>

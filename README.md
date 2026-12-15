@@ -83,7 +83,7 @@ python3 skills/session-status/scripts/status.py done
 
 ### Orca 中的 Codex 会话名称
 
-使用 `task-orchestration` 启动 Codex Subtask 时，中文执行树会展示 terminal 名与持久化会话名；会话名默认与 terminal 名一致，也可用 `session_name` 单独指定。主 Agent 获得可靠 thread 绑定后立即从外部命名，不向运行中的终端输入 `/status` 或 `/rename`。
+使用 `task-orchestration` 启动 Codex Subtask 时，中文执行树会展示 terminal 名与持久化会话名；会话名默认与 terminal 名一致，也可用 `session_name` 单独指定。新 Worker 可按首次派发授权初始化当前会话和标签，移交后主 Agent 独立核验并维护，不向运行中的终端输入 `/status` 或 `/rename`。
 
 命名来源依次为原生回执、worker 初始化回传、已开启且证据完整的索引。命名暂不可用不影响业务；恢复时复用已核验绑定，保留发现的人工改名。工具与失败恢复协议见 [Codex 无打断命名](skills/task-orchestration/references/session-naming.md)，由 `scripts/sessionctl.py` 执行。本机已有实测，SSH 和其他 Codex 版本仍需分别验证。
 

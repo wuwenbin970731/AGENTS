@@ -287,11 +287,16 @@ def terminal_status(expected, icon, cli, timeout):
     return {"status": "verified", "changed": True}
 
 
-def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", timeout=10, allow_name_change=False, status_icon=None):
+def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", timeout=10, allow_name_change=False, status_icon=None, *, worker_init=False):
     sid, source = None, None
     result = {"status": "pending", "business_may_continue": True}
     try:
         validate(spec)
+        if worker_init:
+            need(not allow_name_change and status_icon is None and not evidence, "initialization_only")
+            own = identity(spec)
+            need(own["available"], "thread_id_environment_unavailable")
+            evidence = {"worker_init": own}
         store = Path(store)
         attempt_key = fingerprint([spec["task_id"], spec["attempt_id"], environment()])
         cached_path = store / "attempts" / (attempt_key + ".json")
@@ -316,11 +321,15 @@ def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", tim
         with locked(store / (sid + ".lock")):
             record = json.loads(path.read_text()) if path.exists() else {}
             need(not record or record.get("environment") == spec["environment"] and record.get("task_id") == spec["task_id"], "session_owned_by_other_task")
+            if worker_init:
+                need(not record, "handoff_required")
             rpc = rpc_factory(executable, timeout)
             try:
                 metadata = verify_identity(rpc, spec, sid)
                 desired, current = spec["desired_name"], metadata.get("name")
                 # Keep the plan stable. A read-only recovery must not erase the live status.
+                if worker_init:
+                    need(not current or title_body(current) == desired, "existing_name_requires_verification")
                 if status_icon is not None:
                     need(record.get("verified_name") or title_body(current) == title_body(desired),
                          "initial_name_not_verified")
@@ -366,17 +375,19 @@ def name_session(spec, evidence, store, rpc_factory=Rpc, executable="codex", tim
         reason = str(error) if isinstance(error, Deferred) else "naming_io_or_protocol_error"
         result.update(status="pending", reason=reason)
     finally:
-        try:
-            attempt = fingerprint([spec.get("task_id"), spec.get("attempt_id"), environment()])
-            write(Path(store) / "attempts" / (attempt + ".json"), {**result, "updated_at": stamp()})
-        except (OSError, ValueError, AttributeError, TypeError):
-            pass
+        # A rejected or late worker must not replace the coordinator's recovery pointer.
+        if not worker_init or result["status"] == "verified":
+            try:
+                attempt = fingerprint([spec.get("task_id"), spec.get("attempt_id"), environment()])
+                write(Path(store) / "attempts" / (attempt + ".json"), {**result, "updated_at": stamp()})
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("environment", "identity", "name", "terminal-status"))
+    parser.add_argument("command", choices=("environment", "identity", "name", "self-name", "terminal-status"))
     parser.add_argument("--spec", type=Path)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--store", type=Path)
@@ -397,6 +408,12 @@ def main():
             spec = json.loads(args.spec.read_text())
             if args.command == "identity":
                 result = identity(spec)
+            elif args.command == "self-name":
+                need(args.store is not None and args.evidence is None and not args.allow_name_change
+                     and args.status_icon is None, "initialization_only")
+                need(0 < args.timeout <= 30, "timeout_out_of_range")
+                result = name_session(spec, {}, args.store, executable=args.codex, timeout=args.timeout,
+                                      worker_init=True)
             else:
                 need(args.evidence is not None and args.store is not None, "evidence_and_store_required")
                 need(0 < args.timeout <= 30, "timeout_out_of_range")

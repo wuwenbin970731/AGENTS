@@ -103,16 +103,19 @@ For each eligible task, use [surfaces.md](surfaces.md) for schema 3 explicit cre
 2. Select the existing workspace, terminal title, Agent and brief. Verify current CLI support for terminal surface, naming and keeping terminals open. Load `references/low-level-topology.md` when composing a terminal and worker binding rather than using the high-level launch. Resolve custom Agent commands through Orca's configuration/guide; never invent executable arguments from an Agent name.
 3. Save `launching` immediately before the external operation. Record each successfully created resource before the next external step (e.g. terminal creation before dispatch). Follow the version-matched receipt and store operation IDs. Do not paste the same prompt again to prove delivery.
 4. Save exact returned bindings. Set `running` only when launch/dispatch is confirmed by Orca; if evidence proves only input acceptance, record that limit and continue the documented observation path. Title and actual surface must match the reviewed plan. A different surface, in either direction, is a mismatch, not success.
-5. For Codex, resolve the exact thread binding and perform best-effort persistent naming as soon as it is available, independently of worker progress. A normal resumed session reuses its verified record; a new session requires a new attempt/binding. Read [session-naming.md](session-naming.md) before identity initialization or naming. Do not treat terminal title, orchestration task ID, or session-tree root ID as a provider thread ID.
+5. For Codex, resolve the exact thread binding and reconcile persistent naming after ownership returns, including at worker_done if initialization mail was missed, independently of worker progress. A normal resumed session reuses its verified record; a new session requires a new attempt/binding. Read [session-naming.md](session-naming.md) before identity initialization or naming. Do not treat terminal title, orchestration task ID, or session-tree root ID as a provider thread ID.
 6. Keep the execution instance available for user inspection, using documented keep-open support. Report its actual surface, label and stable handle. Read and steer either kind with dispatch-based worker-read/send. End the coordinating turn when Orca instructs it to wait; let Orca wake the coordinator.
 
-The worker brief must be self-contained enough to begin without the parent's full conversation:
+Put this self-contained brief in the initial supervised spec only. Orca supplies its own preamble and TASK delimiter. Do not duplicate them, invent native IDs or send a second prompt. Preserve literal skill names (use a file or safely quoted argument). Resolve ownership per [worker initialization](session-naming.md#worker-初始化与移交) before dispatch. Omit Codex fields for other providers.
 
 ```text
-Persistent Task: <ID and TASK.md path relative to project>
-Plan / attempt: <IDs; coordinator owns the plan record>
-Codex naming: <reviewed name, random attempt marker, identity-helper/spec location if needed>
-Identity initialization: <send structured thread identity once through Orca, continue work without waiting; never TUI /status or /rename>
+$task-runtime "<assigned Task directory>" 在当前会话执行 <persistent Task ID>。
+$task-orchestration 你是 Orca Worker。先按 Worker 初始化协议为获委派的当前会话和 Terminal 命名，分别回读，移交后立即继续。
+Plan / attempt: <IDs and unique marker; coordinator owns the plan>
+Surface: <terminal or chat, verified binding and initial title if known>
+Display: <display_title> / initial owner <worker|coordinator|hook>
+Codex: <session_name> / initial owner <worker|coordinator> / <helper and authorized shared store if delegated>
+请按前导一次 send 初始化身份、两项结果及移交状态，不 ask、不等待。明确目标和验收标准后按已批准计划执行，保留必要的设计和授权关卡。
 Goal and allowed edits: <specific scope, excluded shared resources>
 Completion criteria: <observable conditions and evidence>
 Dependencies provided: <accepted output contracts and exact evidence pointers>

@@ -81,6 +81,30 @@ class SessionNamingTest(unittest.TestCase):
                 "search": {"truncated": {k: False for k in ("candidates", "snippets", "query", "freshness")},
                            "hits": [{"sessionId": SID, "evidence": {"snippet": self.plan["marker"]}}]}}
 
+    @patch.dict(os.environ, {"CODEX_THREAD_ID": SID, "CODEX_SESSION_ID": ""})
+    def test_self_name_then_coordinator_handoff(self):
+        self.rpc.name = None
+        self.evidence = {}
+        self.assertEqual(self.name(worker_init=True)["status"], "verified")
+        self.assertEqual(self.name(worker_init=True)["reason"], "handoff_required")
+        self.assertEqual(self.name()["source"], "verified_record")
+        self.evidence = {"worker_init": self.binding}
+        self.assertFalse(self.name()["changed"])
+        self.assertEqual(self.name(status_icon="✅")["name"], "✅ " + self.plan["desired_name"])
+        self.assertEqual(self.rpc.mutations(), 2)
+
+    @patch.dict(os.environ, {"CODEX_THREAD_ID": SID, "CODEX_SESSION_ID": ""})
+    def test_worker_cannot_redirect_or_overwrite(self):
+        self.assertEqual(self.name(worker_init=True)["reason"], "initialization_only")
+        self.evidence = {}
+        self.assertEqual(self.name(worker_init=True)["reason"], "existing_name_requires_verification")
+        self.rpc.name = None
+        self.rpc.wrong_identity = True
+        self.assertEqual(self.name(worker_init=True)["reason"], "thread_task_identity_mismatch")
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": ""}):
+            self.assertEqual(self.name(worker_init=True)["reason"], "thread_id_environment_unavailable")
+        self.assertEqual(self.rpc.mutations(), 0)
+
     def test_status_tracks_bound_thread_without_changing_plan(self):
         body = self.plan["desired_name"]
         self.assertEqual(self.name(status_icon="🤖")["reason"], "initial_name_not_verified")
