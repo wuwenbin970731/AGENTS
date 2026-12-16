@@ -9,7 +9,9 @@
 1. 仅在首次派发新实例时按 [brief](execution.md#4-launch-and-worker-brief) 逐项委派。默认由 Worker 初始化能安全绑定的当前 Codex thread 和 Terminal。协调者先核验载体，记录初始标题和写入方。Chat 展示名交协调者。Hook 活跃时由 Hook 独占标签，无法确认独占时跳过该项。缺少委派、旧 brief 或复用实例时 Worker 不写标题，沿用协调者协议。
 2. Worker 用前导中的真实 Task、Dispatch 和正文 marker 构造下方 spec。Codex 先执行 identity。仅在明确授权同一私有 store、同一执行环境且为新线程时执行 `python3 <skill-dir>/scripts/sessionctl.py self-name --spec <private-spec.json> --store <authorized-store> --codex <codex-path>`。此命令仅从当前环境取 ID，复用下方身份核验、锁及写后回读。无法共享时只回传身份。未知来源的已有名称交协调者核实，禁止猜测或强制覆盖。
 3. Terminal 独立按下节核对当前环境句柄与派发绑定、单面板归属和原标题。只有原文已匹配或确认是新建时记录的默认标签才可初始化为 `🤖 <display_title>`。已有目标值只读。不得用运行标题代替布局回读。非 Codex 跳过 Codex 步骤，Chat 跳过 Terminal 步骤。
-4. Worker 完成两项尝试即停止写入，按前导一次 send，正文包含 worker_init（如适用）、attempt、display 与 provider 各自的 verified/pending/conflict/skipped 和原因、handoff=true。发送失败遵循原生恢复协议，不自行重发。无需等待回复，继续业务。最终报告保留初始化结果或证据指针，遵守一次 worker_done 和原生格式。
+   - Hook 独占时不直接调用 rename。新建 Codex Terminal 首次委派包含已核验的默认标签时，按 session-status 的 init-worker 协议在 Hook 锁内请求一次初始化。没有初始标签、当前状态不符、缺少命令或归属不明时跳过。保持 Hook 独占，移交时分别记录布局与运行标题。
+   - self-name 报 rpc_connection_closed_initialize_home_not_writable 表示初始化连接关闭且当前 CODEX_HOME 不可写，尚未发送改名请求。保持原环境和身份，将 pending 交给协调者在已获授权、可访问同一 Codex 环境的上下文核验并补做。写入后断连先核对真实名称。禁止改用空的 CODEX_HOME 或扩大权限绕过审批。
+4. Worker 完成两项尝试即停止写入，按前导一次 send，正文先放紧凑的 worker_init（如适用，thread_id 和 dispatch_id 放在前面），再放 attempt、display 与 provider 各自的 verified/pending/conflict/skipped 和原因、handoff=true。发送失败遵循原生恢复协议，不自行重发。无需等待回复，继续业务。最终报告保留初始化结果或证据指针，遵守一次 worker_done 和原生格式。
 5. 协调者在收到与本次派发匹配的移交或确认 Worker 已结束后接管委派项，Hook 独占项除外。不可因沉默抢写。不要假设 send 一定唤醒。每次恢复及 worker_done 时核查未决项，独立验证绑定和两处读回。遗漏初始化消息时从原生绑定或完成证据恢复。仅对确定未执行且可安全写入的项补做命名，身份冲突、人工改名、写入结果不明时保留现场并记录原因。初始条目未持久化时等下一个正常事件再核查，不轮询，不增加模型回合。
 
 禁止向 terminal/chat worker 注入 /status、/rename、额外 prompt 或 resume；不通过 thread/resume 接管 writer，不改数据库或 rollout 文件。命名状态独立于执行、验收和调度：pending/conflict 不阻塞业务，也不作为 completed 的条件。

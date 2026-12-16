@@ -355,6 +355,20 @@ for line in sys.stdin:
                                  "--store", str(self.store), "--codex", str(fake)], text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout)["status"], "verified")
 
+    def test_readonly_init_diagnostic_and_verified_handoff(self):
+        fake = self.directory / "closed-codex"
+        fake.write_text("#!/bin/sh\nread line\nexit 1\n")
+        fake.chmod(0o755)
+        with patch.dict(os.environ, CODEX_THREAD_ID=SID), patch.object(naming.os, "access", return_value=False), \
+                patch.object(Path, "is_dir", return_value=True):
+            result = naming.name_session(self.plan, {}, self.store, executable=str(fake), worker_init=True)
+        self.assertEqual(result["reason"], "rpc_connection_closed_initialize_home_not_writable")
+        self.assertFalse((self.store / (SID + ".json")).exists())
+        self.rpc.name = None
+        self.assertEqual(self.name()["status"], "verified")
+        self.assertEqual(self.name()["changed"], False)
+        self.assertEqual(self.rpc.mutations(), 1)
+
     def test_rpc_timeout_is_bounded_and_nonblocking(self):
         fake = self.directory / "sleeping-codex"
         fake.write_text('#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n')

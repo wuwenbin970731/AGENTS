@@ -234,6 +234,53 @@ class StatusTests(unittest.TestCase):
             with self.subTest(reads=reads), patch.object(hook, "read", side_effect=reads):
                 self.assertEqual(hook.display(self.state, "h", "t", None), result)
 
+    def test_explicit_worker_init_and_hook_handoff(self):
+        os.environ.update(ORCA_TAB_ID="t", ORCA_TERMINAL_HANDLE="h",
+                          ORCA_CLI_COMMAND="/fake/orca", CODEX_THREAD_ID="demo")
+        tab = {"tabId": "t", "title": "Terminal 5",
+               "panes": {"tabId": "t", "leafId": "l", "handle": "h"}}
+        term = dict(tab["panes"], title="⠹ Work | repo", connected=True, incarnationId="i", worktreeId="w")
+        writes = []
+
+        def cli(args, **kwargs):
+            if args[2] == "list":
+                result = {"terminals": [term], "visualLayouts": [{"worktreeId": "w", "root": tab}]}
+            else:
+                self.assertEqual(args[2:5], ["rename", "--terminal", "h"])
+                tab["title"] = args[6]
+                writes.append(tab["title"])
+                result = {"rename": {"handle": "h", "tabId": "t", "title": tab["title"]}}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"ok": True, "result": result}))
+
+        init = dict(expected_title="Terminal 5", title="项目 · S1 · 设计")
+        with patch.object(subprocess, "run", side_effect=cli):
+            self.assertEqual(hook.invoke("codex", "start", self.data), "ambiguous_title")
+            with patch.dict(os.environ, CODEX_THREAD_ID="unrelated"):
+                self.assertEqual(hook.invoke(None, "init-worker", init), "initialization_not_allowed")
+            self.assertEqual(hook.invoke(None, "init-worker", init), "layout_only")
+            self.assertEqual(hook.invoke(None, "init-worker", init), "initialization_not_allowed")
+            self.assertEqual(hook.invoke(None, "review", {}), "layout_only")
+            self.assertEqual(writes, ["🤖 项目 · S1 · 设计", "🟠 项目 · S1 · 设计"])
+
+    def test_initialization_requires_unchanged_default_and_binding(self):
+        before = ("i", "Terminal", "⠹ task | repo")
+        for readings in [[("i", "人工标题", "codex")], [("i", "Terminal", "人工标题")],
+                         [("other", "Terminal", "codex")], [before, ("i", "人工标题", "codex")],
+                         [before, ("other", "Terminal", "codex")]]:
+            with self.subTest(readings=readings), patch.object(hook, "read", side_effect=readings):
+                result = hook.display(dict(self.state, identity="i"), "h", "t",
+                                      lambda *_: self.fail("unexpected write"), initial=("Terminal", "设计"))
+                self.assertIn(result, {"binding_changed", "ambiguous_title", "changed_before_write",
+                                       "initial_title_conflict"})
+
+    def test_initialization_does_not_repeat_unconfirmed_rename(self):
+        initial = ("Terminal", "设计")
+        before = ("i", "Terminal", "codex")
+        with patch.object(hook, "read", return_value=before):
+            with self.assertRaises(OSError):
+                hook.display(self.state, "h", "t", lambda *_: (_ for _ in ()).throw(OSError()), initial=initial)
+            self.assertEqual(hook.display(self.state, "h", "t", None, initial=initial), "initial_title_conflict")
+
     def test_frames_do_not_overwrite_missing_or_unrelated_title(self):
         for running in (None, "", "⠹ task | repo", "⠹ task", "⠹ 固定标题", "Terminal", "bash", "/tmp/test"):
             self.state["title_digest"] = hook.digest("人工名称")

@@ -151,7 +151,14 @@ class Rpc:
                     return response["result"]
             if self.selector.select(max(0, self.deadline - time.monotonic())):
                 data = os.read(self.process.stdout.fileno(), 65536)
-                need(bool(data), "rpc_connection_closed")
+                if not data:
+                    # Distinguish pre-mutation failure from a potentially lost set reply.
+                    reason = "rpc_connection_closed_" + method
+                    if method == "initialize":
+                        home = Path(os.getenv("CODEX_HOME", "~/.codex")).expanduser()
+                        if home.is_dir() and not os.access(home, os.W_OK):
+                            reason += "_home_not_writable"
+                    raise Deferred(reason)
                 self.buffer += data
                 need(len(self.buffer) <= 2 * 1024 * 1024, "rpc_response_budget_exceeded")
         raise Deferred("rpc_timeout_" + method)

@@ -14,4 +14,5 @@ description: Maintain status icons for the current single-pane Orca Terminal usi
 - `verified` 表示布局和终端标题均匹配。`layout_only` 仅布局匹配。`rename_ack` 表示本事件的改名回执匹配。`running_only` 表示仅运行标题匹配，不能据此宣称布局已更新。Hook 在预算内追加一次只读核验。运行标题已匹配、正文与当前会话上次摘要一致，且标签为默认名（Terminal 或带编号）或同正文旧状态时，复核绑定和标题后允许修正一次。相同回执已确认的写入不重复，人工标题或身份不明时跳过。show 仅读取最后一条状态快照，含事件、时间、原因、回读结果和异常类型。`ambiguous_title`、`changed_before_write`、`changed_after_write`、`binding_changed`、`unavailable` 或读回不符时保留现状并说明原因，不切换工具重复写。`inactive`、无状态或 `ignored` 时核实 Hook 是否适用。没有安装时沿用原有命名协议。
 - 用 `python3 scripts/status.py inspect` 只读对照已绑定终端的布局标签、面板、运行标题和 Agent 标题。各字段单独判断，不能据此断言桌面实际显示。
 - 编排 worker 由协调者统一维护时，启动前在该 worker 环境设置 `AGENTS_STATUS_DISABLE=1`。不把自己的句柄绑定到远端任务。无法隔离写入者时优先保留人工标题。
+- 仅限已核验的新建 Codex Worker。首次委派明确给出默认标签和已批准正文、Hook 独占且 show 返回活动的 ambiguous_title 时，由 Worker 通过同一 Hook 的 `python3 scripts/status.py init-worker --expected-title "<确切默认标签>" --title "<无状态前缀的正文>"` 初始化一次。命令复用状态锁并核对会话与单面板，保留人工标题。仅 verified 或 layout_only 能证明布局匹配。状态写入受限时遵循客户端权限流程，结果不明不得重复写或切换写入方。
 - 安装使用可信 Core 源仓的 `scripts/install_status_hooks.py`，按 README 分客户端预览、核准、安装和卸载。不要直接从下游项目向用户目录注册脚本。不要自动写入 Hook 信任记录。

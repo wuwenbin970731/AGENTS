@@ -114,6 +114,7 @@ $task-orchestration 你是 Orca Worker。先按 Worker 初始化协议为获委�
 Plan / attempt: <IDs and unique marker; coordinator owns the plan>
 Surface: <terminal or chat, verified binding and initial title if known>
 Display: <display_title> / initial owner <worker|coordinator|hook>
+Hook 独占时，若为已核验的新建 Codex 默认标签，按 session-status init-worker 协议在 Hook 内初始化一次。不得另行 rename。
 Codex: <session_name> / initial owner <worker|coordinator> / <helper and authorized shared store if delegated>
 请按前导一次 send 初始化身份、两项结果及移交状态，不 ask、不等待。明确目标和验收标准后按已批准计划执行，保留必要的设计和授权关卡。
 Goal and allowed edits: <specific scope, excluded shared resources>

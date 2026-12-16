@@ -36,7 +36,7 @@ schema 2 按旧 terminal 语义、旧 terminal_title 及原摘要算法处理。
 
 在既有工作区采用两阶段路径：
 
-1. 按既有协议准备 Run、Orca Task 与 spec，先保存 prepared/launching attempt。
+1. 按既有协议准备 Run、Orca Task 与 spec，先保存 prepared/launching attempt。对于需要 Hook 初始化的全新 Codex terminal，可先准备 spec 草稿，待第 4 步核对新实例的单面板布局后，把默认标签原文和已批准正文填入首次 brief，再创建并绑定 Orca Task。若 Task 已建且缺少原标题，不覆盖 spec、不重复派发。
 2. `agent launch --agent <id> --worktree <selector> --surface <已批准载体> --json`，不传业务任务正文，不使用 --focus。chat 的空会话可能尚无运行时身份：在已授权的启动流程中，使用 `--prompt` 携带一次只读初始化握手，只回报唯一 marker 和当前原生身份，不执行业务、编辑文件或启动其他 Agent。已有未登记空 chat 无可验证的原生输入入口时保留现场；是否额外创建初始化实例按本轮获批资源范围决定，不能自动增加实例。按指南选择目标环境，不能用本机帮助证明远端能力。
 3. 立即保存回执的 operation ID、实际 outcome 和准确实例 handle；把 structured outcome 归一化为 chat，terminal outcome 归一化为 terminal。chat 的 `structured-agent-session-…` 是创建回执中的 UI handle，不直接视为可纳管身份。等待一次原生初始化回报，并与 `agent list/show` 的准确 `orcaSessionId`、kind=chat、workspace 核对；仅使用已登记的 `orca_session_id:<id>` canonical 地址纳管。初始化 prompt 的 journaled 只证明已登记输入，不证明 Agent 已执行或纳管成功。只按该版本公开回执结构读取，不猜 ID，不轮询或重复投递初始化输入。
 4. 核对实际载体符合计划。Orca 对 chat 请求仍可能回退 terminal；不匹配时记录残留实例并暂停正文投递，不标 running、不自动另开实例、不删除现场。

@@ -211,7 +211,7 @@ def observed(s, label, running):
     return "running_only" if live_ok else "unverified"
 
 
-def display(s, handle, tab, call):
+def display(s, handle, tab, call, *, initial=None):
     before = read(call, handle, tab)
     identity, label, running = before
     if s.get("identity", identity) != identity:
@@ -224,7 +224,15 @@ def display(s, handle, tab, call):
     base, live = body(label), body(running)
     frame = FRAME.fullmatch(running)
     placeholder = DEFAULT_TITLE.fullmatch(base)
-    if placeholder:
+    if initial is not None:
+        expected, title = initial
+        # Only the current Hook owner may bootstrap a fresh default tab.
+        if not DEFAULT_TITLE.fullmatch(expected) or label != expected or previous or s.get("bootstrap"):
+            return "initial_title_conflict"
+        if not (frame or DEFAULT_TITLE.fullmatch(running) or running == "codex"):
+            return "ambiguous_title"
+        base = title
+    elif placeholder:
         # Orca can report the default layout even after a successful rename.
         # Never freeze that placeholder over a program's animation.
         if frame:
@@ -279,9 +287,12 @@ def display(s, handle, tab, call):
         next_frame = FRAME.fullmatch(latest[2] or "")
         if latest[:2] != before[:2] or not frame or not next_frame or frame[1] != next_frame[1]:
             return "changed_before_write"
-    elif frame and placeholder:
+    elif frame and placeholder and initial is None:
         # A static braille-prefixed name might be intentional.
         return "ambiguous_title"
+    if initial is not None:
+        # A lost receipt is not permission to repeat the write.
+        s["bootstrap"] = True
     receipt = call("rename", "--terminal", handle, "--title", desired)["rename"]
     if (receipt["handle"], receipt["tabId"], receipt["title"]) != (handle, tab, desired):
         return "receipt_mismatch"
@@ -341,7 +352,17 @@ def invoke(client, event, data):
         old = json.loads(path.read_text()) if path.exists() else {}
         if event != "start" and client and old.get("client") != client:
             return "ignored"
-        s = transition(old, event, data, time.time())
+        initial = None
+        if event == "init-worker":
+            sid = os.getenv("CODEX_THREAD_ID")
+            if (not sid or old.get("client") != "codex" or old.get("owner") != digest(sid)
+                    or not old.get("active") or not old.get("identity")
+                    or old.get("status") != "working" or old.get("result") != "ambiguous_title"):
+                return "initialization_not_allowed"
+            initial = (data["expected_title"], data["title"])
+            s = old.copy()
+        else:
+            s = transition(old, event, data, time.time())
         if s is None:
             return "ignored"
         if client:
@@ -351,7 +372,7 @@ def invoke(client, event, data):
         s.update(event=event, at=int(time.time()), rename_ack=False)
         s.pop("error", None)
         try:
-            s["result"] = display(s, handle, tab, call)
+            s["result"] = display(s, handle, tab, call, initial=initial)
             # Some Orca builds publish the running title before visualLayouts.
             # Recheck once within the existing budget. Never rename on retry.
             if s["result"] in ("running_only", "layout_only") and s.get("title_digest") and deadline - time.monotonic() > 0.55:
@@ -372,9 +393,20 @@ def invoke(client, event, data):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["hook", "show", "inspect", *ICONS])
+    parser.add_argument("command", choices=["hook", "show", "inspect", "init-worker", *ICONS])
     parser.add_argument("--client", choices=EVENTS)
+    parser.add_argument("--expected-title")
+    parser.add_argument("--title")
     args = parser.parse_args()
+    if args.command == "init-worker":
+        if not args.expected_title or not args.title or args.client:
+            parser.error("init-worker requires --expected-title and --title only")
+        try:
+            result = invoke(None, args.command, vars(args))
+        except OSError:
+            result = "hook_state_io_error"
+        print(json.dumps(result))
+        return
     if args.command == "hook":
         try:
             data = json.load(sys.stdin)
