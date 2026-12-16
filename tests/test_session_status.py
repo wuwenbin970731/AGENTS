@@ -58,6 +58,115 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.step("start")["status"], "working")
         self.assertEqual(self.step("interrupt")["status"], "paused")
 
+    def test_stop_delivery_and_remaining_priority(self):
+        for line in ("✅ **S5.4.2 实现验收通过。**", "### ✅ 任务已完成", "**✅ 验收通过**"):
+            with self.subTest(line=line):
+                end = self.step("stop", last_assistant_message=line + "\n\n验收记录")
+                self.assertEqual((end["status"], end["reason"]), ("done", "acceptance"))
+        for line in ("✅ 226 个测试通过", "示例\n✅ 验收通过", "> ✅ 验收通过", "✅ 任务完成了吗",
+                     "✅ 任务完成，尚待验收", "✅ S1 实现验收通过，S2 未通过"):
+            self.assertEqual(self.step("stop", last_assistant_message=line)["status"], "review")
+        msg = "✅ 任务已完成\n\n### 📌 剩余任务\n- **🔴 请确认**"
+        self.assertEqual(self.step("stop", last_assistant_message=msg)["status"], "decision")
+        self.assertEqual(self.step("stop", last_assistant_message="⏳ 等待远端结果")["status"], "waiting")
+        self.state = self.step("done")
+        self.assertEqual(self.step("stop", terminationReason="ERROR")["status"], "blocked")
+
+    def test_matching_titles_need_no_repair_after_layout_catches_up(self):
+        self.state.update(title_digest=hook.digest("A"), identity="i",
+                          repair=hook.digest(["i", "🟠 A", "🤖 A"]))
+        with patch.object(hook, "read", return_value=("i", "🤖 A", "🤖 A")):
+            self.assertEqual(hook.display(self.state, "h", "t", lambda *_: self.fail("unexpected rename")), "verified")
+
+    def test_only_repair_verified_stale_prefix_once(self):
+        self.state.update(title_digest=hook.digest("A"), identity="i")
+        stale = ("i", "🟠 A", "🤖 A")
+        calls = []
+        def rename(*args):
+            calls.append(args)
+            return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+        with patch.object(hook, "read", return_value=stale):
+            for _ in range(2):
+                self.assertEqual(hook.display(self.state, "h", "t", rename), "running_only")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][-1], "🤖 A")
+
+    def test_confirmed_default_layout_repaired_once(self):
+        for label in ("Terminal", "Terminal 5"):
+            with self.subTest(label=label):
+                state = dict(self.state, identity="i", title_digest=hook.digest("A"))
+                stale = ("i", label, "🤖 A")
+                calls = []
+
+                def rename(*args):
+                    calls.append(args)
+                    return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+
+                with patch.object(hook, "read", return_value=stale):
+                    for _ in range(2):
+                        self.assertEqual(hook.display(state, "h", "t", rename), "running_only")
+                self.assertEqual(calls, [("rename", "--terminal", "h", "--title", "🤖 A")])
+                self.assertTrue(state["rename_ack"])
+
+    def test_default_repair_rechecks_manual_change_and_readback(self):
+        stale = ("i", "Terminal", "🤖 A")
+        self.state.update(identity="i", title_digest=hook.digest("A"))
+        with patch.object(hook, "read", side_effect=[stale, ("i", "人工标题", "🤖 A")]):
+            self.assertEqual(hook.display(self.state, "h", "t", None), "changed_before_write")
+        def rename(*args):
+            return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+        with patch.object(hook, "read", side_effect=[stale, stale, ("i", "🤖 A", "🤖 A")]):
+            self.assertEqual(hook.display(self.state, "h", "t", rename), "verified")
+
+    def test_remote_layout_keeps_creation_title_across_turns(self):
+        label = "🟠 A"
+        live = [label]
+        calls = []
+
+        def rename(*args):
+            live[0] = args[-1]
+            calls.append(live[0])
+            return {"rename": {"handle": "h", "tabId": "t", "title": live[0]}}
+
+        with patch.object(hook, "read", side_effect=lambda *_: ("i", label, live[0])):
+            for status, wanted in (("working", "🤖 A"), ("decision", "🔴 A"), ("working", "🤖 A"),
+                                   ("done", "✅ A"), ("working", "🤖 A"), ("review", "🟠 A")):
+                self.state["status"] = status
+                for _ in range(2):
+                    result = hook.display(self.state, "h", "t", rename)
+                    self.assertEqual(result, "verified" if wanted == label else "running_only")
+                    self.assertEqual(live[0], wanted)
+        self.assertEqual(len(calls), 6)
+
+    def test_stale_live_title_is_not_verified(self):
+        self.state["status"] = "review"
+        stale = ("i", "🟠 A", "🤖 A")
+        def rename(*args):
+            return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+        with patch.object(hook, "read", return_value=stale):
+            self.assertEqual(hook.display(self.state, "h", "t", rename), "layout_only")
+        self.assertEqual(hook.observed(self.state, "🟠 A", "🤖 A"), "layout_only")
+        with patch.object(hook, "read", return_value=("i", "🟠 A", "⠼ task | repo")):
+            self.assertEqual(hook.display(self.state, "h", "t", None), "layout_only")
+
+    def test_late_layout_confirmation_and_readonly_show(self):
+        os.environ.update(ORCA_CLI_COMMAND="/missing", ORCA_TAB_ID="tab", ORCA_TERMINAL_HANDLE="handle")
+        self.assertIsNone(hook.invoke(None, "show", {})["status"])
+        self.assertFalse((self.home / ".local").exists())
+        for label, identity, result in (("🤖 A", "i", "verified"), ("Terminal", "i", "running_only"),
+                                        ("🤖 A", "other", "binding_changed")):
+            with patch.object(hook, "read", side_effect=[("i", "Terminal", "🤖 A"),
+                                                        (identity, label, "🤖 A")]), patch.object(hook.time, "sleep"):
+                # Each case starts without a title baseline. A subsequent event
+                # in the same session may attempt the one-shot default repair.
+                self.assertEqual(hook.invoke("codex", "start", dict(self.data, session_id=result)), result)
+        with patch.object(hook, "display", side_effect=OSError("sensitive text")):
+            hook.invoke("codex", "stop", dict(self.data, session_id="binding_changed", last_assistant_message="✅ 验收通过"))
+        with patch.object(hook.fcntl, "flock", side_effect=AssertionError):
+            info = hook.invoke(None, "show", {})
+        self.assertEqual((info["reason"], info["error"]), ("acceptance", "OSError"))
+        self.assertNotIn("sensitive", json.dumps(info))
+
     def test_agy_multiple_model_calls(self):
         data = {"conversationId": "demo", "hookEventName": "PreInvocation"}
         self.assertEqual(hook.classify("agy", data), "start")
@@ -185,6 +294,43 @@ class StatusTests(unittest.TestCase):
         with patch.object(hook, "read", side_effect=[original, original, ("i", "Other", "🤖 Probe")]):
             self.assertEqual(hook.display(self.state, "h", "t", rename), "changed_after_write")
             self.assertNotIn("title_digest", self.state)
+
+    def test_action_required_needs_confirmed_body_and_stable_reads(self):
+        before = ("i", "Terminal", "[ ! ] Action Required | A | repo")
+        with patch.object(hook, "read", return_value=before):
+            self.assertEqual(hook.display(self.state, "h", "t", None), "ambiguous_title")
+            self.state.update(title_digest=hook.digest("B"))
+            self.assertEqual(hook.display(self.state, "h", "t", None), "ambiguous_title")
+        self.state.update(title_digest=hook.digest("A"), status="decision")
+        with patch.object(hook, "read", side_effect=[before, ("i", "Terminal", "other")]):
+            self.assertEqual(hook.display(self.state, "h", "t", None), "changed_before_write")
+        def rename(*args):
+            self.assertEqual(args[-1], "🔴 A")
+            return {"rename": {"handle": "h", "tabId": "t", "title": args[-1]}}
+        with patch.object(hook, "read", side_effect=[before, before, ("i", "Terminal", "🔴 A")]):
+            self.assertEqual(hook.display(self.state, "h", "t", rename), "running_only")
+
+    def test_inspect_scopes_fields_and_never_writes(self):
+        term = dict(handle="h", tabId="t", leafId="l", worktreeId="w", incarnationId="i",
+                    connected=True, title="🤖 private")
+        tab = dict(tabId="t", title="Terminal", panes=dict(term, title="🟠 private"))
+        agents = [dict(kind="terminal", worktreeId="w", paneKey="t:l", title="🤖 private")]
+        def call(*args):
+            if args == ("agent", "list"):
+                return dict(agents=agents)
+            self.assertEqual(args, ("list", "--include-visual-layouts"))
+            return dict(terminals=[term], visualLayouts=[dict(worktreeId="w", root=tab)])
+        self.state.update(identity=hook.digest(["w", "i", "l"]), title_digest=hook.digest("private"))
+        info = hook.inspect_titles(self.state, "h", "t", call)
+        self.assertEqual(info, dict(status="working", layout="default", pane="wrong_prefix",
+                                    running="match", agent="match"))
+        agents.append(agents[0])
+        self.assertEqual(hook.inspect_titles(self.state, "h", "t", call)["agent"], "unavailable")
+        term["incarnationId"] = "changed"
+        self.assertEqual(hook.inspect_titles(self.state, "h", "t", call), {"result": "binding_changed"})
+        os.environ.update(ORCA_CLI_COMMAND="/missing", ORCA_TAB_ID="t", ORCA_TERMINAL_HANDLE="h")
+        self.assertEqual(hook.invoke(None, "inspect", {}), {"result": "unbound"})
+        self.assertFalse((self.home / ".local").exists())
 
     def test_split_pane_rejected(self):
         layout = dict(terminals=[dict(handle="h", tabId="t", incarnationId="i", worktreeId="w",

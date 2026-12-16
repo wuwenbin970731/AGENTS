@@ -44,19 +44,42 @@ def classify(client, data):
     return "tool"
 
 
-def stopped(data):
+# A delivery headline must stand alone. A passing test or example is not
+# evidence of acceptance. Keep the vocabulary deliberately small.
+ACCEPTED = re.compile(
+    r"✅ +(?:S\d+(?:\.\d+)* +)?(?:实现验收通过|阶段验收通过|验收通过|任务已完成|任务完成)[。！!]?"
+)
+ATTENTION = ("decision", "blocked", "waiting", "paused", "review")
+
+
+def stop_reason(data, explicit=None):
     if data.get("terminationReason") in ("ERROR", "MAX_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"):
-        return "blocked"
+        return "blocked", "termination"
+    if explicit:
+        return explicit, "explicit"
     if data.get("fullyIdle") is False:
-        return "waiting"
+        return "waiting", "background"
     text = data.get("last_assistant_message") or data.get("prompt_response") or ""
-    # Only a structured final task list is actionable. Never infer completion from Stop.
+    lines = text.strip().splitlines()
+    if not lines:
+        return "review", "fallback"
+    headline = re.sub(r"^#{1,6}\s+", "", lines[0]).replace("**", "").strip()
+    # The last remaining-work section takes precedence over a delivery headline.
     tail = re.split(r"(?m)^\s*(?:#{1,6}\s+)?(?:\*\*)?📌 剩余任务(?:\*\*)?[^\n]*\n", text)
     if len(tail) > 1:
-        for key in ("decision", "blocked", "waiting", "paused", "review"):
-            if re.search(r"(?m)^\s*[-*]\s+" + ICONS[key] + r"(?:\s|$)", tail[-1]):
-                return key
-    return "review"
+        for key in ATTENTION:
+            if re.search(r"(?m)^\s*[-*]\s+(?:\*\*)?" + ICONS[key] + r"(?:\s|$)", tail[-1]):
+                return key, "remaining"
+    for key in ATTENTION:
+        if headline.startswith(ICONS[key] + " "):
+            return key, "headline"
+    if ACCEPTED.fullmatch(headline):
+        return "done", "acceptance"
+    return "review", "fallback"
+
+
+def stopped(data):
+    return stop_reason(data)[0]
 
 
 def transition(state, event, data, now):
@@ -79,6 +102,7 @@ def transition(state, event, data, now):
             return None
         if s.get("owner") != owner:
             s.pop("title_digest", None)
+            s.pop("repair", None)
             s.pop("base", None)
         s.update(owner=owner, active=True, turn=digest(turn) if turn else None,
                  explicit=None, status="working", tool_at=0, requesting=False)
@@ -96,7 +120,8 @@ def transition(state, event, data, now):
         elif event == "interrupt":
             s.update(active=False, status="paused")
         elif event == "stop":
-            s.update(active=False, status=s.get("explicit") or stopped(data))
+            status, reason = stop_reason(data, s.get("explicit"))
+            s.update(active=False, status=status, reason=reason)
     return s
 
 
@@ -111,7 +136,7 @@ def tabs(node, tab_id):
             yield from tabs(child, tab_id)
 
 
-def read(call, handle, tab_id):
+def snapshot(call, handle, tab_id):
     data = call("list", "--include-visual-layouts")
     term, = [t for t in data["terminals"] if t["handle"] == handle]
     if not term["connected"] or term.get("orphaned") or term["tabId"] != tab_id or not term.get("incarnationId"):
@@ -121,7 +146,13 @@ def read(call, handle, tab_id):
     pane = tab["panes"]
     if any(pane.get(k) != term[k] for k in ("handle", "tabId", "leafId")):
         raise ValueError("shared tab")
-    return digest([term["worktreeId"], term["incarnationId"], term["leafId"]]), tab["title"], term["title"]
+    identity = digest([term["worktreeId"], term["incarnationId"], term["leafId"]])
+    return identity, term, tab
+
+
+def read(call, handle, tab_id):
+    identity, term, tab = snapshot(call, handle, tab_id)
+    return identity, tab["title"], term["title"]
 
 
 def body(title):
@@ -133,6 +164,51 @@ def body(title):
 # Resetting a custom title can change "Terminal" to "Terminal 5".
 DEFAULT_TITLE = re.compile(r"Terminal(?: [0-9]+)?")
 FRAME = re.compile(r"[⠁-⣿] (.+)")
+
+
+def inspect_titles(state, handle, tab_id, call):
+    """Read CLI fields only. Do not persist titles or infer rendered UI state."""
+    if state.get("status") not in ICONS or not state.get("title_digest"):
+        return {"result": "unbound"}
+    identity, term, tab = snapshot(call, handle, tab_id)
+    if identity != state.get("identity"):
+        return {"result": "binding_changed"}
+
+    def check(value):
+        if not isinstance(value, str) or not value:
+            return "missing"
+        if DEFAULT_TITLE.fullmatch(body(value)):
+            return "default"
+        if digest(body(value)) != state["title_digest"]:
+            return "different_body"
+        return "match" if value.startswith(ICONS[state["status"]] + " ") else "wrong_prefix"
+
+    result = dict(status=state["status"], layout=check(tab["title"]),
+                  pane=check(tab["panes"].get("title")), running=check(term["title"]),
+                  agent="unavailable")
+    try:
+        agents = call("agent", "list")["agents"]
+        agent, = [a for a in agents if a.get("kind") == "terminal"
+                  and a.get("worktreeId") == term["worktreeId"]
+                  and a.get("paneKey") == tab_id + ":" + term["leafId"]]
+        result["agent"] = check(agent.get("title"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def observed(s, label, running):
+    """Verify the two public title fields independently, including delayed reads."""
+    def matches(value):
+        return (isinstance(value, str) and value.startswith(ICONS[s["status"]] + " ")
+                and digest(body(value)) == s.get("title_digest"))
+
+    tab_ok, live_ok = matches(label), matches(running)
+    if tab_ok and live_ok:
+        return "verified"
+    if tab_ok:
+        return "layout_only"
+    return "running_only" if live_ok else "unverified"
 
 
 def display(s, handle, tab, call):
@@ -153,6 +229,12 @@ def display(s, handle, tab, call):
         # Never freeze that placeholder over a program's animation.
         if frame:
             candidate = body(frame[1].rsplit(" | ", 1)[0])
+            if not previous or digest(candidate) != previous:
+                return "ambiguous_title"
+            base = candidate
+        elif running.startswith("[ ! ] Action Required | "):
+            # Never adopt a prompt banner as the user's title.
+            candidate = body(running.removeprefix("[ ! ] Action Required | ").rsplit(" | ", 1)[0])
             if not previous or digest(candidate) != previous:
                 return "ambiguous_title"
             base = candidate
@@ -177,9 +259,21 @@ def display(s, handle, tab, call):
     if not base.strip() or len(base) > 196 or body(base) != base or any(ord(c) < 32 for c in base):
         return "unsupported_title"
     desired = ICONS[s["status"]] + " " + base
-    if label == desired or running == desired:
+    # On remote hosts the layout may keep the original title indefinitely.
+    # In particular, reverting to its original icon must update the live title.
+    stamp = digest([identity, label, desired])
+    # A matching running title alone does not confirm the tab. Only repair a
+    # plain placeholder or an old status prefix on the same confirmed body.
+    stale_prefix = label not in (base, desired) and body(label) == base
+    repair = (running == desired and previous == digest(base)
+              and (DEFAULT_TITLE.fullmatch(label) or stale_prefix)
+              and s.get("repair") != stamp)
+    if running == desired and not repair:
         s["title_digest"] = digest(base)
-        return "verified" if label == desired else "running_only"
+        return observed(s, label, running)
+    if label == desired and (frame or live != base):
+        # A program animation or unrelated title is not a stale status icon.
+        return "layout_only"
     latest = read(call, handle, tab)
     if latest != before:
         next_frame = FRAME.fullmatch(latest[2] or "")
@@ -191,6 +285,9 @@ def display(s, handle, tab, call):
     receipt = call("rename", "--terminal", handle, "--title", desired)["rename"]
     if (receipt["handle"], receipt["tabId"], receipt["title"]) != (handle, tab, desired):
         return "receipt_mismatch"
+    s["rename_ack"] = True
+    # A confirmed write must not be repeated merely because the layout lags.
+    s["repair"] = stamp
     after, actual, running = read(call, handle, tab)
     if after != identity:
         return "binding_changed"
@@ -198,9 +295,7 @@ def display(s, handle, tab, call):
         return "changed_after_write"
     if actual == desired or running == desired:
         s["title_digest"] = digest(base)
-    if actual == desired:
-        return "verified"
-    return "running_only" if running == desired else "unverified"
+    return observed(s, actual, running)
 
 
 def invoke(client, event, data):
@@ -215,24 +310,35 @@ def invoke(client, event, data):
     if not cli or not os.path.isabs(cli):
         return "inactive"
     directory = Path.home() / ".local/state/agents-core/session-status"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     key = digest([handle, tab])
     path = directory / (key + ".json")
+    if event == "show":
+        # os.replace publishes complete snapshots. Reading should also work
+        # in a sandbox where the status directory is read-only.
+        old = json.loads(path.read_text()) if path.exists() else {}
+        return {k: old.get(k) for k in ("status", "result", "active", "event", "reason", "at", "error", "rename_ack")}
     deadline = time.monotonic() + 2.5
 
     def call(*args):
-        response = subprocess.run([cli, "terminal", *args, "--json"], stdin=subprocess.DEVNULL,
+        command = args if args == ("agent", "list") else ("terminal", *args)
+        response = subprocess.run([cli, *command, "--json"], stdin=subprocess.DEVNULL,
                                   capture_output=True, timeout=max(0.01, deadline - time.monotonic()), check=True)
         reply = json.loads(response.stdout)
         if not reply["ok"]:
             raise ValueError("orca failed")
         return reply["result"]
 
+    if event == "inspect":
+        try:
+            old = json.loads(path.read_text()) if path.exists() else {}
+            return inspect_titles(old, handle, tab, call)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            return {"result": "unavailable", "error": type(exc).__name__}
+
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / (key + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = json.loads(path.read_text()) if path.exists() else {}
-        if event == "show":
-            return {k: old.get(k) for k in ("status", "result", "active")}
         if event != "start" and client and old.get("client") != client:
             return "ignored"
         s = transition(old, event, data, time.time())
@@ -240,9 +346,23 @@ def invoke(client, event, data):
             return "ignored"
         if client:
             s["client"] = client
+        if event != "stop":
+            s["reason"] = "explicit" if event in ICONS else event
+        s.update(event=event, at=int(time.time()), rename_ack=False)
+        s.pop("error", None)
         try:
             s["result"] = display(s, handle, tab, call)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            # Some Orca builds publish the running title before visualLayouts.
+            # Recheck once within the existing budget. Never rename on retry.
+            if s["result"] in ("running_only", "layout_only") and s.get("title_digest") and deadline - time.monotonic() > 0.55:
+                time.sleep(0.08)
+                identity, label, live = read(call, handle, tab)
+                if identity != s["identity"]:
+                    s["result"] = "binding_changed"
+                else:
+                    s["result"] = observed(s, label, live)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            s["error"] = type(exc).__name__
             s["result"] = "unavailable"
         with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as tmp:
             json.dump(s, tmp)
@@ -252,7 +372,7 @@ def invoke(client, event, data):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["hook", "show", *ICONS])
+    parser.add_argument("command", choices=["hook", "show", "inspect", *ICONS])
     parser.add_argument("--client", choices=EVENTS)
     args = parser.parse_args()
     if args.command == "hook":
